@@ -4,7 +4,7 @@
   "scripts/apply-bhm-semantic-graph-links.py": 52,
   "scripts/audit-bhm-cleanup.py": 149,
   "scripts/audit-bhm-freshness-review.py": 362,
-  "scripts/audit-bhm-resource-call-sites.py": 713,
+  "scripts/audit-bhm-resource-call-sites.py": 717,
   "scripts/benchmark-bhm-migration.py": 53,
   "scripts/benchmark-hook-queue.py": 148,
   "scripts/benchmark-observation-store.py": 113,

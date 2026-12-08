@@ -21,6 +21,7 @@ from typing import Any, Iterable
 
 from .filesystem_boundaries import assert_safe_path
 from .resource_limits import SQLITE_DEFAULT_BUSY_TIMEOUT_SECONDS
+from .sqlite_backup_rotation import rotate_sqlite_backups
 
 
 SQLITE_RETENTION_SCHEMA_VERSION = "bhm.sqlite-retention.v1"
@@ -775,9 +776,8 @@ async def automatic_sqlite_retention_loop(
                 policy,
             )
             if result.get("applied"):
-                _LOGGER.info(
-                    "automatic SQLite retention applied: %s", result.get("deleted")
-                )
+                _LOGGER.info("automatic SQLite retention applied: %s", result.get("deleted"))
+            await asyncio.to_thread(rotate_sqlite_backups, database)
         except asyncio.CancelledError:
             raise
         except Exception:  # broad: isolate automatic retention cycle failures and continue scheduling

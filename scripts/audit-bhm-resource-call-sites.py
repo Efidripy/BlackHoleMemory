@@ -308,6 +308,10 @@ MUTATION_EXPECTATIONS: dict[tuple[str, str, str], BoundaryExpectation] = {
         disposition="digest-confirmed-reparse-checked-stage-finalization",
         scope_signals=("plan = build_plan(runtime_root, stage_name)", "if digest != expected_plan_digest", "shutil.rmtree(target, onerror=_remove_readonly)"),
     ),
+    ("src/blackholememory/sqlite_backup_rotation.py", "rotate_sqlite_backups", "shutil.rmtree"): BoundaryExpectation(
+        disposition="age-gated-keep-newest-backup-rotation",
+        scope_signals=("for root in backup_directories(database)", "_is_backup(item)", "items[keep_newest:]", "> cutoff", "shutil.rmtree(item)"),
+    ),
     ("scripts/bhm-local-artifact-cleanup.py", "apply_plan", "shutil.rmtree"): BoundaryExpectation(
         disposition="digest-confirmed-reparse-checked-policy-cleanup",
         scope_signals=("if plan[\"plan_digest\"] != expected_digest", "if plan[\"blocked\"]", "if not path.exists() or _is_reparse_point(path)", "shutil.rmtree(path)"),
