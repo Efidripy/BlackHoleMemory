@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .config import settings
+from .config import settings as settings
 from .paid_llm import chat_endpoint, paid_ready, record_call
 from .egress_filter import sanitize_for_egress
 

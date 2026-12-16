@@ -16,7 +16,6 @@ from typing import Any
 
 import httpx
 
-from .config import settings
 from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, record_call, rerank_uses_paid
 
 

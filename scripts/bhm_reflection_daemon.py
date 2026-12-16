@@ -47,7 +47,6 @@ from blackholememory.llm_gateway import PromptDefinition  # noqa: E402
 from blackholememory.llm_gateway import PromptRegistry  # noqa: E402
 from blackholememory.local_endpoint_policy import MAX_RESPONSE_BYTES  # noqa: E402
 from blackholememory.local_endpoint_policy import validate_local_endpoint  # noqa: E402
-from blackholememory.ecpa_endpoint_policy import validate_paid_ecpa_endpoint  # noqa: E402
 from blackholememory.ecpa_endpoint_policy import validate_paid_ecpa_request_url  # noqa: E402
 from blackholememory.mem0_adapter import get_global_core_memory  # noqa: E402
 from blackholememory.mem0_adapter import get_qdrant_client  # noqa: E402
