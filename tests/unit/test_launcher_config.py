@@ -97,7 +97,7 @@ def test_paid_tier_setting_is_validated_and_exported():
     assert paid_tier_env({"llm": {"tier": "local"}}) == {"BHM_LLM_TIER": "local"}
     env = paid_tier_env({"llm": {"tier": "paid", "paid_model": "my-model"}})
     assert env["BHM_LLM_TIER"] == "paid" and env["BHM_PAID_LLM_MODEL"] == "my-model"
-    assert env["BHM_PAID_LLM_BASE_URL"].startswith("http://127.0.0.1")
+    assert env["BHM_PAID_LLM_BASE_URL"] == __import__("os").environ.get("BHM_PAID_LLM_BASE_URL", "")
     assert not any("KEY" in name for name in env)  # the key never travels through launcher settings
 
 
@@ -128,9 +128,10 @@ def test_paid_key_is_stored_through_the_environment_not_the_command_line(monkeyp
         paid.store_paid_api_key("bad\nkey", runner=lambda *a, **k: None)
 
 
-def test_paid_base_url_must_be_local():
+def test_paid_base_url_must_match_trusted_ecpa():
     from bhm_launcher_paid_tier import validate_paid_tier
 
-    validate_paid_tier({"tier": "paid", "paid_base_url": "http://127.0.0.1:8317/v1"})
+    with pytest.raises(ValueError):
+        validate_paid_tier({"tier": "paid", "paid_base_url": "http://127.0.0.1:8317/v1"})
     with pytest.raises(ValueError):
         validate_paid_tier({"tier": "paid", "paid_base_url": "https://api.example.invalid/v1"})

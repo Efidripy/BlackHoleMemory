@@ -42,6 +42,7 @@ from .local_endpoint_policy import LocalEndpointError
 from .local_endpoint_policy import open_local_url
 from .local_endpoint_policy import read_bounded_response
 from .local_endpoint_policy import validate_local_endpoint
+from .ecpa_endpoint_policy import validate_paid_ecpa_endpoint
 from .project_registry import canonical_project_id
 from .resource_limits import QDRANT_SDK_TIMEOUT_SECONDS
 from .resource_limits import QDRANT_HEALTH_HTTP_TIMEOUT_SECONDS
@@ -546,7 +547,7 @@ def build_mem0_config(collection_name: str) -> dict[str, Any]:
             "provider": settings.mem0_llm_provider,
             "config": {
                 "api_key": chat.api_key,
-                "openai_base_url": validate_local_endpoint(chat.base_url),
+                "openai_base_url": validate_paid_ecpa_endpoint(chat.base_url) if chat.paid else validate_local_endpoint(chat.base_url),
                 "model": chat.model,
             },
         },

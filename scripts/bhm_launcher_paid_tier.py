@@ -6,7 +6,7 @@ import os
 import subprocess
 from typing import Any
 
-PAID_TIER_DEFAULT_BASE_URL = "http://127.0.0.1:8317/v1"
+PAID_TIER_DEFAULT_BASE_URL = os.environ.get("BHM_PAID_LLM_BASE_URL", "").strip()
 PAID_TIER_DEFAULT_MODEL = "gpt-6-luna"
 
 
@@ -17,13 +17,12 @@ def validate_paid_tier(llm: dict[str, Any]) -> None:
         if not isinstance(llm.get(key, ""), str):
             raise ValueError(f"launcher settings llm.{key} must be a string")
     if llm.get("paid_base_url"):
-        # The BHM gateway only talks to loopback/private endpoints (the local CPA proxy), so reject anything else early.
-        from blackholememory.local_endpoint_policy import validate_local_endpoint
+        from blackholememory.ecpa_endpoint_policy import validate_paid_ecpa_endpoint
 
         try:
-            validate_local_endpoint(llm["paid_base_url"])
+            validate_paid_ecpa_endpoint(llm["paid_base_url"])
         except Exception as exc:  # LocalEndpointError is not a ValueError; settings validation reports ValueError
-            raise ValueError(f"launcher settings llm.paid_base_url must be a local endpoint: {exc}") from exc
+            raise ValueError(f"launcher settings llm.paid_base_url must be the trusted ECPA endpoint: {exc}") from exc
 
 
 def with_llm_tier(settings: dict[str, Any], enabled: bool) -> dict[str, Any]:

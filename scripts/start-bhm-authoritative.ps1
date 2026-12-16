@@ -17,6 +17,17 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $adoptedUserEnvironmentNames = [System.Collections.Generic.List[string]]::new()
+$workspaceRoot = if ($env:GITHUB_WORKSPACE) { $env:GITHUB_WORKSPACE } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path }
+$ecpaResolver = Join-Path $workspaceRoot 'workspace\control\scripts\shared\Read-ECPAConfig.ps1'
+if (Test-Path -LiteralPath $ecpaResolver -PathType Leaf) {
+  try {
+    $ecpa = & pwsh -NoProfile -NonInteractive -File $ecpaResolver -AsJson -IncludeApiKey | ConvertFrom-Json
+    if ([string]$ecpa.model -cne 'gpt-6-luna' -or [string]::IsNullOrWhiteSpace([string]$ecpa.api_key)) { throw 'central ECPA config is not ready' }
+    foreach ($pair in @{
+      BHM_LLM_TIER = 'paid'; BHM_PAID_LLM_BASE_URL = [string]$ecpa.base_url; BHM_PAID_LLM_MODEL = 'gpt-6-luna'; BHM_PAID_LLM_API_KEY = [string]$ecpa.api_key
+    }.GetEnumerator()) { [Environment]::SetEnvironmentVariable($pair.Key, $pair.Value, 'Process'); Set-Item -Path "Env:$($pair.Key)" -Value $pair.Value }
+  } catch { throw 'Trusted ECPA paid configuration is unavailable; BHM refuses to start.' }
+}
 foreach ($name in @(
     'BHM_MEM0_EMBEDDING_MODEL',
     'BHM_MEM0_EMBEDDING_DIMS',

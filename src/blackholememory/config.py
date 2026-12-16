@@ -68,8 +68,10 @@ class Settings(BaseSettings):
     mem0_embedding_dims: int = 1024
     mem0_llm_provider: str = "openai"
     mem0_embedder_provider: str = "openai"
-    mem0_api_key: str = _read_memory_env_value("OPENAI_API_KEY", "")
-    mem0_openai_base_url: str = _read_memory_env_value("OPENAI_BASE_URL", endpoint_url("llm_default"))
+    # Generic OPENAI_BASE_URL is the paid ECPA source after migration; Mem0
+    # embeddings remain on the explicitly local BHM endpoint.
+    mem0_api_key: str = _read_memory_env_value("BHM_MEM0_API_KEY", _read_memory_env_value("OPENAI_API_KEY", ""))
+    mem0_openai_base_url: str = _read_memory_env_value("BHM_MEM0_OPENAI_BASE_URL", endpoint_url("llm_default"))
     mem0_llm_model: str = _read_memory_env_value("OPENAI_MODEL", "qwen2.5-coder-7b-instruct")
     mem0_embedding_model: str = _read_memory_env_value(
         "BHM_MEM0_EMBEDDING_MODEL",

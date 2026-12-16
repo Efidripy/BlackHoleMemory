@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 
 from .config import settings
-from .paid_llm import paid_ready, record_call
+from .paid_llm import chat_endpoint, paid_ready, record_call
 from .egress_filter import sanitize_for_egress
 
 _MIN_CONTENT_LENGTH = 200
@@ -107,8 +107,9 @@ def generate_questions(title: str, content: str) -> list[str]:
 
 def _generate_questions(title: str, content: str, *, paid: bool) -> list[str]:
     if paid:
-        base_url, model = settings.paid_llm_base_url, settings.paid_llm_model
-        headers = {"Authorization": f"Bearer {settings.paid_llm_api_key}"}
+        endpoint = chat_endpoint()
+        base_url, model = endpoint.base_url, endpoint.model
+        headers = {"Authorization": f"Bearer {endpoint.api_key}"}
         # Everything that leaves the machine goes through the secret/PII filter.
         title, outbound = sanitize_for_egress(title).text, sanitize_for_egress(content).text
         timeout = _PAID_TIMEOUT_SECONDS
@@ -146,7 +147,10 @@ def _generate_questions(title: str, content: str, *, paid: bool) -> list[str]:
                 timeout=timeout,
             )
             response.raise_for_status()
-            questions = _parse_questions(response.json())
+            payload = response.json()
+            if isinstance(payload.get("model"), str) and payload["model"] != model:
+                raise ValueError("paid ECPA returned an unexpected model")
+            questions = _parse_questions(payload)
         ok = True
     except Exception:
         if paid:

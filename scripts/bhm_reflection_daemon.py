@@ -47,10 +47,13 @@ from blackholememory.llm_gateway import PromptDefinition  # noqa: E402
 from blackholememory.llm_gateway import PromptRegistry  # noqa: E402
 from blackholememory.local_endpoint_policy import MAX_RESPONSE_BYTES  # noqa: E402
 from blackholememory.local_endpoint_policy import validate_local_endpoint  # noqa: E402
+from blackholememory.ecpa_endpoint_policy import validate_paid_ecpa_endpoint  # noqa: E402
+from blackholememory.ecpa_endpoint_policy import validate_paid_ecpa_request_url  # noqa: E402
 from blackholememory.mem0_adapter import get_global_core_memory  # noqa: E402
 from blackholememory.mem0_adapter import get_qdrant_client  # noqa: E402
 from blackholememory.mem0_adapter import global_collection_name  # noqa: E402
 from blackholememory.resource_limits import LLM_REFLECTION_TIMEOUT_SECONDS  # noqa: E402
+from blackholememory.paid_llm import chat_endpoint  # noqa: E402
 
 
 JsonDict = dict[str, Any]
@@ -384,7 +387,11 @@ async def call_llm_reflection_audit(
         "records": [record.llm_view(max_content_chars) for record in records],
         "strict_output_rule": "Return only one JSON object. Delete targets must use point_id or source_id from candidate_ids.",
     }
+    endpoint = None
     try:
+        endpoint = chat_endpoint()
+        if endpoint.paid and endpoint.model != "gpt-6-luna":
+            raise RuntimeError("paid reflection is pinned to gpt-6-luna")
         gateway = LocalLLMGateway(
             prompts=PromptRegistry(
                 [PromptDefinition("reflection-audit", "1", REFLECTION_SYSTEM_PROMPT, output_mode="json")]
@@ -392,10 +399,12 @@ async def call_llm_reflection_audit(
             models=ModelRegistry(
                 [
                     ModelDefinition(
-                        settings.mem0_llm_model,
-                        settings.mem0_openai_base_url,
+                        endpoint.model,
+                        endpoint.base_url,
                         frozenset({"text", "json"}),
-                        api_key=settings.mem0_api_key,
+                        local_only=not endpoint.paid,
+                        api_key=endpoint.api_key,
+                        egress_filter=endpoint.paid,
                     )
                 ]
             ),
@@ -404,7 +413,7 @@ async def call_llm_reflection_audit(
         gateway_request = GatewayRequest(
             request_id=f"reflection-{uuid.uuid4().hex}",
             prompt_id="reflection-audit",
-            model_id=settings.mem0_llm_model,
+            model_id=endpoint.model,
             messages=(
                 {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
             ),
@@ -419,10 +428,13 @@ async def call_llm_reflection_audit(
             follow_redirects=False,
         ) as client:
             async def transport(url, payload, headers, request_timeout):
-                validate_local_endpoint(url)
+                (validate_paid_ecpa_request_url(url) if endpoint.paid else validate_local_endpoint(url))
                 response = await client.post(url, json=payload, headers=headers, timeout=request_timeout)
                 response.raise_for_status()
-                return decode_bounded_json(await response.aread())
+                result = decode_bounded_json(await response.aread())
+                if endpoint.paid and isinstance(result.get("model"), str) and result["model"] != endpoint.model:
+                    raise RuntimeError("paid ECPA returned an unexpected model")
+                return result
 
             gateway_result = await gateway.acomplete_with_transport(gateway_request, transport)
         if not gateway_result.ok:
@@ -432,7 +444,7 @@ async def call_llm_reflection_audit(
         audit_result = normalize_audit_result(extract_json_object(content), records)
         audit_result["llm"] = {
             "mode": "llm",
-            "model": settings.mem0_llm_model,
+            "model": endpoint.model,
             "usage": gateway_result.usage,
         }
         return audit_result
@@ -444,7 +456,7 @@ async def call_llm_reflection_audit(
             "super_crystal": {},
             "llm": {
                 "mode": "fallback",
-                "model": settings.mem0_llm_model,
+                "model": endpoint.model if endpoint is not None else ("gpt-6-luna" if settings.llm_tier == "paid" else settings.mem0_llm_model),
                 "reason": trim_text(reason, 500),
             },
         }

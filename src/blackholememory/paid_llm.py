@@ -9,6 +9,8 @@ import threading
 from typing import Any, NamedTuple
 
 from .config import settings
+from .ecpa_endpoint_policy import PaidECPAEndpointError
+from .ecpa_endpoint_policy import load_paid_ecpa_config
 from .egress_filter import sanitize_for_egress
 
 
@@ -61,10 +63,16 @@ def snapshot() -> dict[str, dict[str, Any]]:
 
 def paid_ready() -> bool:
     """Explicit operator opt-in plus a complete endpoint; never inferred from a URL."""
-
-    return settings.llm_tier == "paid" and bool(
-        settings.paid_llm_base_url and settings.paid_llm_model and settings.paid_llm_api_key
-    )
+    if settings.llm_tier != "paid":
+        return False
+    try:
+        base_url, model, api_key = load_paid_ecpa_config()
+    except PaidECPAEndpointError:
+        return False
+    configured = (settings.paid_llm_base_url or base_url).rstrip("/")
+    configured_model = settings.paid_llm_model or model
+    configured_key = settings.paid_llm_api_key or api_key
+    return configured == base_url and configured_model == model and bool(configured_key)
 
 
 def rerank_uses_paid() -> bool:
@@ -99,8 +107,17 @@ class ChatEndpoint(NamedTuple):
 def chat_endpoint() -> ChatEndpoint:
     """Chat model for every non-embedding consumer; embeddings always stay on the local endpoint."""
 
-    if paid_ready():
-        return ChatEndpoint(settings.paid_llm_base_url, settings.paid_llm_model, settings.paid_llm_api_key, True)
+    if settings.llm_tier == "paid":
+        try:
+            base_url, model, api_key = load_paid_ecpa_config()
+        except PaidECPAEndpointError:
+            raise
+        configured = (settings.paid_llm_base_url or base_url).rstrip("/")
+        configured_model = settings.paid_llm_model or model
+        configured_key = settings.paid_llm_api_key or api_key
+        if configured != base_url or configured_model != model or not configured_key:
+            raise PaidECPAEndpointError("paid ECPA settings do not match central configuration")
+        return ChatEndpoint(base_url, model, configured_key, True)
     return ChatEndpoint(settings.mem0_openai_base_url, settings.mem0_llm_model, settings.mem0_api_key, False)
 
 

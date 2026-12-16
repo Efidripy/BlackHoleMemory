@@ -65,8 +65,16 @@ def _client(sent):
 
 def _paid(monkeypatch, **kw):
     cfg = dict(llm_tier="paid", paid_llm_base_url="http://paid.test/v1", paid_llm_model="m", paid_llm_api_key="k")
-    for key, value in {**cfg, **kw}.items():
+    values = {**cfg, **kw}
+    for key, value in values.items():
         monkeypatch.setattr(write_enrichment.settings, key, value)
+    from blackholememory import paid_llm
+
+    monkeypatch.setattr(
+        paid_llm,
+        "load_paid_ecpa_config",
+        lambda: (values["paid_llm_base_url"], values["paid_llm_model"], values["paid_llm_api_key"]),
+    )
     monkeypatch.delenv("BHM_WRITE_DOC2QUERY", raising=False)
 
 

@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from .config import settings
-from .paid_llm import auth_headers, local_chat_kwargs, outbound, record_call, rerank_uses_paid
+from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, record_call, rerank_uses_paid
 
 
 _CONTENT_LIMIT = 600
@@ -87,7 +87,8 @@ def _config() -> tuple[str, str, int, int, float] | None:
     if _setting("BHM_LLM_RERANK") != "1":
         return None
     if rerank_uses_paid():
-        base_url, model = settings.paid_llm_base_url, settings.paid_llm_model
+        endpoint = chat_endpoint()
+        base_url, model = endpoint.base_url, endpoint.model
     else:
         base_url, model = _setting("BHM_LLM_RERANK_BASE_URL"), _setting("BHM_LLM_RERANK_MODEL")
     if not base_url or not model:
@@ -399,6 +400,10 @@ async def _recorded_post(
     try:
         response = await client.post(endpoint, json=payload, timeout=timeout_s)
         response.raise_for_status()
+        if paid:
+            response_payload = response.json()
+            if isinstance(response_payload.get("model"), str) and response_payload["model"] != payload.get("model"):
+                raise ValueError("paid ECPA returned an unexpected model")
         result = parser(response)
     except Exception:
         if paid:
