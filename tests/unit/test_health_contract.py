@@ -158,3 +158,35 @@ def test_health_slo_builder_fails_closed_on_budget_breach():
     assert result["ok"] is False
     assert result["status"] == "breached"
     assert result["checks"]["hook_queue_pending_within_budget"] is False
+
+
+def test_health_slo_ages_old_terminal_hook_failures_without_deleting_history():
+    result = health_slo_payload(
+        budgets={
+            "hook_queue_pending": 100,
+            "hook_queue_failed": 0,
+            "hook_queue_oldest_age_ms": 30_000,
+            "projection_pending": 0,
+            "projection_failed": 0,
+            "require_provider_ready": True,
+        },
+        ready={"ok": True, "storage": {"ready": True}},
+        cutover={"ok": True},
+        provider_warmup={"ready": True},
+        queue_status={
+            "pending": 0,
+            "counts": {"failed": 7},
+            "failedRecent": 0,
+            "failedHistorical": 7,
+            "failureGraceSeconds": 86400,
+            "oldestQueuedAgeMs": 0,
+        },
+        outbox={"pending": 0, "processing": 0, "failed": 0, "dead_letter": 0},
+        service="BlackHoleMemory",
+        generated_at="2026-12-21T00:00:00Z",
+    )
+
+    assert result["status"] == "healthy"
+    assert result["observed"]["hook_queue_failed"] == 0
+    assert result["observed"]["hook_queue_failed_total"] == 7
+    assert result["observed"]["hook_queue_failed_historical"] == 7

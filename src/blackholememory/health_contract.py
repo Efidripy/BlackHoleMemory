@@ -159,7 +159,14 @@ def health_slo_payload(
         "provider_ready": bool(provider_warmup.get("ready")),
         "qdrant_healthy": bool(ready.get("storage", {}).get("ready")),
         "hook_queue_pending": int(queue_status.get("pending") or 0),
-        "hook_queue_failed": int((queue_status.get("counts") or {}).get("failed") or 0),
+        # Terminal failures remain in the queue for audit. Only failures inside
+        # the grace window are active SLO incidents; old failures age out.
+        "hook_queue_failed": int(
+            queue_status.get("failedRecent", (queue_status.get("counts") or {}).get("failed") or 0)
+        ),
+        "hook_queue_failed_total": int((queue_status.get("counts") or {}).get("failed") or 0),
+        "hook_queue_failed_historical": int(queue_status.get("failedHistorical") or 0),
+        "hook_queue_failure_grace_seconds": float(queue_status.get("failureGraceSeconds") or 0),
         "hook_queue_oldest_age_ms": int(queue_status.get("oldestQueuedAgeMs") or 0),
         "projection_pending": int(outbox.get("pending") or 0) + int(outbox.get("processing") or 0),
         "projection_failed": int(outbox.get("failed") or 0) + int(outbox.get("dead_letter") or 0),

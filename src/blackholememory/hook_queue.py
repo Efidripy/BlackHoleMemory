@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -21,6 +22,10 @@ HOOK_QUEUE_BUSY_TIMEOUT_MS = int(SQLITE_HOOK_QUEUE_BUSY_TIMEOUT_SECONDS * 1000)
 HOOK_QUEUE_WRITE_RETRY_DELAYS = (0.025, 0.05, 0.1, 0.2, 0.4)
 HOOK_QUEUE_MAX_RESULT_BYTES = 64 * 1024
 HOOK_QUEUE_ENQUEUE_PRIORITY_HEAD_START_SECONDS = 0.01
+HOOK_QUEUE_FAILURE_GRACE_SECONDS = max(
+    float(os.environ.get("BHM_HOOK_QUEUE_FAILURE_GRACE_SECONDS", "86400")),
+    0.0,
+)
 HookJobKind = Literal["compact", "idle"]
 HookJobStatus = Literal["queued", "processing", "completed", "failed"]
 
@@ -727,6 +732,9 @@ class HookJobQueue:
             journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0])
             user_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             rows = connection.execute("SELECT status, COUNT(*) AS count FROM hook_jobs GROUP BY status").fetchall()
+            failed_rows = connection.execute(
+                "SELECT completed_at, updated_at FROM hook_jobs WHERE status = 'failed'"
+            ).fetchall()
             oldest = connection.execute(
                 "SELECT MIN(available_at) AS oldest_available_at FROM hook_jobs WHERE status = 'queued'"
             ).fetchone()
@@ -756,6 +764,18 @@ class HookJobQueue:
         oldest_age_ms = 0
         if oldest_available_at is not None:
             oldest_age_ms = max(int((now_epoch - float(oldest_available_at)) * 1000), 0)
+        failed_recent = 0
+        oldest_failed_age_ms = 0
+        for row in failed_rows:
+            raw_at = str(row["completed_at"] or row["updated_at"] or "")
+            try:
+                failed_at = datetime.fromisoformat(raw_at.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                failed_at = now_epoch
+            age_ms = max(int((now_epoch - failed_at) * 1000), 0)
+            oldest_failed_age_ms = max(oldest_failed_age_ms, age_ms)
+            if age_ms <= int(HOOK_QUEUE_FAILURE_GRACE_SECONDS * 1000):
+                failed_recent += 1
         return {
             "path": str(self.path),
             "schemaVersion": user_version,
@@ -770,6 +790,10 @@ class HookJobQueue:
             "tombstonedPayloadBytes": int(tombstone_bytes["payload_bytes"]),
             "tombstonedResultBytes": int(tombstone_bytes["result_bytes"]),
             "oldestQueuedAgeMs": oldest_age_ms,
+            "failedRecent": failed_recent,
+            "failedHistorical": max(counts["failed"] - failed_recent, 0),
+            "oldestFailedAgeMs": oldest_failed_age_ms,
+            "failureGraceSeconds": HOOK_QUEUE_FAILURE_GRACE_SECONDS,
             "integrity": integrity,
             "databaseBytes": self.path.stat().st_size if self.path.exists() else 0,
             "walBytes": self._sidecar_size("-wal"),
