@@ -534,6 +534,24 @@ async function atlasFetch(retry = true) {
   if (!r.ok) throw new Error("Карта недоступна (" + r.status + ").");
   return r.json();
 }
+const ATLAS_REFRESH_INTERVAL_MS = 30_000;
+let atlasRefreshInFlight = false;
+function startAtlasRefreshPolling() {
+  window.setInterval(async () => {
+    if (atlasRefreshInFlight) return;
+    atlasRefreshInFlight = true;
+    try {
+      const next = await atlasFetch();
+      if (next.status === "ready" && next.digest && next.digest !== ATLAS.digest) {
+        window.location.reload();
+      }
+    } catch (_) {
+      // The visible Atlas remains usable during a transient session or runtime error.
+    } finally {
+      atlasRefreshInFlight = false;
+    }
+  }, ATLAS_REFRESH_INTERVAL_MS);
+}
 async function boot() {
   try { await bootstrapSession(); } catch (e) { gate("Откройте карту через лаунчер BHM: сессия не найдена."); return; }
   setInterval(() => fetch("/bhm/ui/session/renew", { method: "POST", credentials: "same-origin" }).catch(() => {}), 5 * 60 * 1000);
@@ -546,7 +564,7 @@ async function boot() {
   gate("");
   await load(); resize(); buildStatic(); physicsInit(); buildColors(); computeEmph(); buildFilters(); buildTimeline();
   $("#stats").textContent = `${N.toLocaleString("ru")} записей · ${H} проектов · ${E.toLocaleString("ru")} связей` + (ATLAS.rebuilding ? " · обновляется…" : "");
-  if (innerHeight > 780) $("#legend").open = true; requestAnimationFrame(frame);
+  if (innerHeight > 780) $("#legend").open = true; requestAnimationFrame(frame); startAtlasRefreshPolling();
 }
 boot().catch((e) => { document.body.insertAdjacentHTML("beforeend", "<pre style='padding:80px;color:#f88'>" + esc(e.stack || e) + "</pre>"); });
 </script>

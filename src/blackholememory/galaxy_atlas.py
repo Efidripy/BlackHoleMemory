@@ -20,7 +20,9 @@ import httpx
 import numpy as np
 
 SCHEMA = "bhm.galaxy-atlas.v1"
-MIN_REBUILD_SECONDS = 600.0
+# Keep the primary Atlas bounded-fresh without rebuilding on every request.
+# shortcut: rebuild checks are capped at 30s; raise this only if Atlas build load becomes material.
+MIN_REBUILD_SECONDS = 30.0
 MIN_BUILD_RETRY_SECONDS = 30.0
 LAYOUT_ITERATIONS = 260
 KNN = 3

@@ -101,3 +101,6 @@ def test_atlas_page_has_no_tuning_panel_and_uses_the_session_contract() -> None:
     assert '"/bhm/ui/session/exchange"' in html and "bootstrap_token: token" in html
     assert 'src="/bhm/galaxy/classic"' in html
     assert "bhm-ui-bootstrap" in html and "location.hash.slice(1)" in html
+    assert "const ATLAS_REFRESH_INTERVAL_MS = 30_000;" in html
+    assert "next.digest !== ATLAS.digest" in html
+    assert "startAtlasRefreshPolling();" in html
