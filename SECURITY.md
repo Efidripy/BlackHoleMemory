@@ -49,3 +49,12 @@ Accepted issues are fixed on the canonical branch first, then backported only
 when the maintainer can preserve the same security invariant. The changelog or
 release notes will describe the impact and remediation without publishing
 secrets or weaponized exploit details.
+
+## Dependency audit exceptions
+
+CI runs `pip-audit` against the locked runtime dependencies. The current
+`orjson` release is required transitively by LangGraph and LangSmith and has
+four upstream advisories without a published fixed version. CI ignores only
+those four identifiers and keeps the audit strict for every other dependency.
+The exception must be removed after upstream publishes a fixed `orjson`
+release.

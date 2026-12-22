@@ -216,7 +216,7 @@ async def _hook_queue_worker(*, worker_name: str, kinds: tuple[str, ...], stop_e
 
 
 async def _start_hook_queue_workers() -> None:
-    pass  # globals moved to domain modules
+    # Globals moved to domain modules.
     if any(not task.done() for task in app_hooks._HOOK_QUEUE_TASKS):
         app_hooks._HOOK_QUEUE_ACCEPTING = True
         return
@@ -257,7 +257,7 @@ async def _start_hook_queue_workers() -> None:
 
 
 async def _stop_hook_queue_workers() -> None:
-    pass  # globals moved to domain modules
+    # Globals moved to domain modules.
     app_hooks._HOOK_QUEUE_ACCEPTING = False
     stop_event = app_core_hook._HOOK_QUEUE_STOP_EVENT
     tasks = list(app_hooks._HOOK_QUEUE_TASKS)

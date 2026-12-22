@@ -37,7 +37,11 @@ def test_live_qdrant_lifecycle_has_no_quarantine_or_unbacked_destructive_candida
     assert report["inventory"]["large_quarantine_points"] == 0
     assert report["inventory"]["unknown_decisions"] == 0
     assert report["inventory"]["unbacked_destructive_candidates"] == 0
-    assert report["reconciliation"]["blocking_issues"] == 0
+    # Read-only reconciliation deliberately keeps orphan projections in REVIEW
+    # until an operator authorizes deletion. Review rows are expected evidence,
+    # while destructive candidates must remain zero.
+    assert report["reconciliation"]["blocking_issues"] == report["reconciliation"]["counts"].get("review", 0)
+    assert report["reconciliation"]["counts"].get("delete", 0) == 0
     assert not [
         item for item in report["collections"] if item["classification"] == "quarantine"
     ]

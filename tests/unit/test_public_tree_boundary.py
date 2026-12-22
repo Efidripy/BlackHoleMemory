@@ -32,12 +32,35 @@ def test_manifest_declares_public_local_boundary() -> None:
     assert ".docs" in manifest["local_roots"]
     assert ".src" in manifest["local_roots"]
     assert ".workspace" in manifest["local_roots"]
+    assert ".claude" in manifest["local_roots"]
+    assert ".codex" in manifest["local_roots"]
+    assert "graphify-out" in manifest["local_roots"]
+    assert "__pycache__" in manifest["local_roots"]
+    assert ".mypy_cache" in manifest["local_roots"]
+    assert ".local_project_docs" in manifest["local_roots"]
+    assert ".generated" in manifest["local_roots"]
+    assert ".backup" in manifest["local_roots"]
     assert is_local(".local/evidence/raw.json", manifest)
     assert is_local(".docs/ops/receipt.json", manifest)
     assert not is_local("runtime/logs/session.json", manifest)
     assert is_local(".node_modules/package/index.js", manifest)
     assert is_local(".workspace/runtime/logs/session.sqlite3", manifest)
     assert is_local(".runtime-legacy/pytest-p21-1-auth/session.sqlite3", manifest)
+    assert is_local(".claude/worktrees/local-copy/README.md", manifest)
+    assert is_local(".codex/cache/session.json", manifest)
+    assert is_local("graphify-out/cache/ast/index.json", manifest)
+    assert is_local("src/blackholememory/__pycache__/app.cpython-312.pyc", manifest)
+    assert is_local(".mypy_cache/3.12/app.json", manifest)
+    assert is_local(".local_project_docs/ops.md", manifest)
+    assert is_local(".generated/code-graph.json", manifest)
+    assert is_local("htmlcov/index.html", manifest)
+    assert is_local("coverage.xml", manifest)
+    assert is_local("runtime/state.db-wal", manifest)
+    assert is_local("captures/request.har", manifest)
+    assert is_local("reports/session.json", manifest)
+    assert is_local("logs/service.log", manifest)
+    assert is_local("screenshots/ui.png", manifest)
+    assert not is_local("docs/reports/guide.md", manifest)
     assert not is_local("assets/bhm-black-hole-icon.svg", manifest)
     assert not is_local("infra/qdrant/docker-compose.yml", manifest)
     assert not is_local("src/blackholememory/app.py", manifest)

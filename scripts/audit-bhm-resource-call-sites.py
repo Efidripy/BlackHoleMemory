@@ -208,6 +208,10 @@ LIFECYCLE_EXPECTATIONS: dict[tuple[str, str, str], BoundaryExpectation] = {
 
 
 MUTATION_EXPECTATIONS: dict[tuple[str, str, str], BoundaryExpectation] = {
+    ("scripts/bhm_fresh_lessons_eval.py", "cmd_fetch", "pathlib.Path.write_text"): BoundaryExpectation(
+        disposition="explicit-operator-output-path",
+        scope_signals=("Path(args.out).write_text", "json.dumps(pool, ensure_ascii=False)"),
+    ),
     ("scripts/validate-bhm-context-tier-promotion-rollback.py", "run", "shutil.copy2"): BoundaryExpectation(
         disposition="temporary-sqlite-migration-backup",
         scope_signals=("tempfile.TemporaryDirectory", "backup = root / \"backup.sqlite3\"", "shutil.copy2(database, backup)"),

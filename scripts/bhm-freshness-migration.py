@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import socket
 import sys
 from pathlib import Path
@@ -25,6 +26,7 @@ from blackholememory.freshness_migration import build_migration_plan  # noqa: E4
 DEFAULT_DATABASE = ROOT / ".runtime" / "live-memory" / "memories.sqlite3"
 ARTIFACT_ROOT = ROOT / ".runtime" / "freshness-migration"
 SIDECAR_PID = ROOT / ".runtime" / "bootstrap" / "projection-sidecar.pid"
+_LOGGER = logging.getLogger(__name__)
 
 
 def _under_artifact(path: Path, *, exists: bool) -> Path:
@@ -47,8 +49,10 @@ def _assert_offline() -> None:
             raise FreshnessMigrationError("BHM API listener is still active")
     except FreshnessMigrationError:
         raise
-    except OSError:
-        pass
+    except OSError as exc:
+        # A refused loopback connection is the expected offline state. Keep a
+        # bounded diagnostic so transport errors remain visible in debug logs.
+        _LOGGER.debug("offline guard confirmed no BHM API listener: %s", type(exc).__name__)
     if not SIDECAR_PID.is_file():
         return
     try:

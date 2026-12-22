@@ -5,7 +5,6 @@
 **Local, verifiable long-term memory and code intelligence for AI agents.**
 
 [![BHM CI](https://github.com/Efidripy/BlackHoleMemory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Efidripy/BlackHoleMemory/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/Efidripy/BlackHoleMemory/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Efidripy/BlackHoleMemory/actions/workflows/github-code-scanning/codeql)
 [![Release](https://img.shields.io/github/v/release/Efidripy/BlackHoleMemory?display_name=tag&sort=semver)](https://github.com/Efidripy/BlackHoleMemory/releases)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-6f42c1)](https://modelcontextprotocol.io/)

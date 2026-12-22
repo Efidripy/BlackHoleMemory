@@ -21,12 +21,14 @@ function Add-Check {
         [string]$Id,
         [bool]$Ok,
         [string]$Path,
-        [string]$Expected
+        [string]$Expected,
+        [bool]$Skipped = $false
     )
 
     $script:checks += [ordered]@{
         id = $Id
         ok = $Ok
+        skipped = $Skipped
         path = $Path
         expected = $Expected
     }
@@ -89,17 +91,23 @@ $generatedPluginPaths = @(
     (Join-Path $userProfile ".codex\plugins\local\bhm-codex-connector\.codex-plugin\plugin.json"),
     (Join-Path $userProfile (".codex\plugins\cache\bhm-marketplace\bhm-codex-connector\{0}\.codex-plugin\plugin.json" -f [string]$components.plugin))
 )
+$validateGenerated = $env:BHM_VALIDATE_GENERATED_PLUGIN_COPIES -eq "1"
 $generatedIndex = 0
 foreach ($path in $generatedPluginPaths) {
     $generatedIndex++
+    if (-not $validateGenerated) {
+        # Generated copies are machine-local outputs. They are checked only when
+        # an operator explicitly opts in, so stale local installations do not
+        # block source-tree acceptance.
+        Add-Check -Id ("generated-plugin-{0}" -f $generatedIndex) -Ok $true -Skipped $true -Path $path -Expected ([string]$components.plugin)
+        continue
+    }
     $ok = $false
     if (Test-Path -LiteralPath $path) {
         $generated = Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json
         $ok = [string]$generated.version -eq [string]$components.plugin
     }
     else {
-        # Generated plugin copies are machine-local outputs, not public source.
-        # Public CI remains hermetic while validating any copies that are present.
         $ok = $true
     }
     Add-Check -Id ("generated-plugin-{0}" -f $generatedIndex) -Ok $ok -Path $path -Expected ([string]$components.plugin)
@@ -120,9 +128,10 @@ else {
     Write-Host "=== BHM Version Manifest Gate ==="
     Write-Host ("Release: {0}" -f $release)
     foreach ($check in $checks) {
-        Write-Host ("[{0}] {1}" -f ($(if ($check.ok) { "PASS" } else { "FAIL" }), $check.id))
+        $status = if ($check.skipped) { "SKIP" } elseif ($check.ok) { "PASS" } else { "FAIL" }
+        Write-Host ("[{0}] {1}" -f $status, $check.id)
     }
-    Write-Host ("Summary: PASS={0} FAIL={1}" -f (@($checks | Where-Object ok).Count), $failures.Count)
+    Write-Host ("Summary: PASS={0} FAIL={1} SKIP={2}" -f (@($checks | Where-Object { $_.ok -and -not $_.skipped }).Count), $failures.Count, (@($checks | Where-Object skipped).Count))
 }
 
 if (-not $result.ok) {

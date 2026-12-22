@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,7 @@ from blackholememory.filesystem_boundaries import replace_bytes_safely
 DEFAULT_RUNTIME_DIR = REPO_ROOT / ".runtime" / "live-memory"
 DEFAULT_POLICY_PATH = REPO_ROOT / "config" / "retention-policy.json"
 REPORT_ROOT = REPO_ROOT / ".runtime" / "reports"
+_LOGGER = logging.getLogger(__name__)
 
 
 def _write_report(path: Path | None, report: dict[str, Any]) -> None:
@@ -191,8 +193,11 @@ def main() -> int:
         }
         try:
             _write_report(args.report, error)
-        except Exception:
-            pass
+        except Exception as report_exc:
+            _LOGGER.warning(
+                "retention_error_report_write_failed error_type=%s",
+                type(report_exc).__name__,
+            )
         print(json.dumps(error, ensure_ascii=False, indent=2), file=sys.stderr)
         return 1
 

@@ -122,7 +122,7 @@ def test_source_index_keeps_path_only_literals_but_skips_credentials(tmp_path: P
     )
     (root / "client.js").write_text("export const ok = true;\n", encoding="utf-8")
     (root / "credentials.txt").write_text(
-        "token=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8\n",
+        "token=github-token-fixture-not-a-secret\n",
         encoding="utf-8",
     )
 

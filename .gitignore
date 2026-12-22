@@ -1,5 +1,18 @@
 .venv/
+.claude/
+.codex/
 __pycache__/
+.mypy_cache/
+.tox/
+.nox/
+.hypothesis/
+.local_project_docs/
+.local_snapshots/
+.generated/
+.backup/
+.lookatme/
+.tmp-ecpa/
+.geoip/
 *.pyc
 *.egg-info/
 .env
@@ -26,6 +39,15 @@ artifacts/
 .pytest_cache/
 .coverage
 .ruff_cache/
+htmlcov/
+coverage/
+coverage.xml
+/reports/
+/logs/
+/screenshots/
+/recordings/
+/uploads/
+/downloads/
 .uv-cache-final/
 .playwright-cli/
 output/
@@ -64,6 +86,11 @@ output/
 *.pfx
 *.jks
 *.log
+*.dump
+*.db-shm
+*.db-wal
+*.sql.gz
+*.har
 
 # graphify knowledge graph (local)
 graphify-out/

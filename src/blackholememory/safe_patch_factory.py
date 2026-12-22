@@ -645,14 +645,18 @@ def _run_command(
         if process is not None:
             try:
                 stdout, stderr = process.communicate(timeout=PROCESS_EXECUTION_SAFE_PATCH_CLEANUP_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired as cleanup_exc:
+            except subprocess.TimeoutExpired as cleanup_timeout_exc:
                 cleanup_timed_out = True
+                cleanup_stdout = cleanup_timeout_exc.stdout or ""
+                cleanup_stderr = cleanup_timeout_exc.stderr or ""
                 try:
                     process.kill()
-                except OSError:
-                    pass
-                stdout = cleanup_exc.stdout or ""
-                stderr = cleanup_exc.stderr or ""
+                except OSError as kill_exc:
+                    # Preserve the timeout result while exposing cleanup loss
+                    # to the bounded stderr receipt.
+                    cleanup_stderr = f"{cleanup_stderr}\nprocess.kill failed: {type(kill_exc).__name__}"
+                stdout = cleanup_stdout
+                stderr = cleanup_stderr
         return {
             "exit_code": 124,
             "stdout": str(stdout or exc.stdout or "")[:SAFE_PATCH_MAX_OUTPUT_BYTES],

@@ -97,8 +97,10 @@ def apply(root: Path, changes: list[dict], backup_root: Path) -> None:
     try:
         backup_root.relative_to(root)
     except ValueError:
-        pass
+        backup_inside_source = False
     else:
+        backup_inside_source = True
+    if backup_inside_source:
         raise ValueError("normalization backup root must not be inside source root")
     backup_root.mkdir(parents=True, exist_ok=True)
     assert_safe_path(backup_root, reject_hardlink_target=False)

@@ -49,6 +49,19 @@ jobs:
       - name: Sync locked development environment
         run: uv sync --locked --extra dev
 
+      - name: Audit locked dependencies for known vulnerabilities
+        run: |
+          uv export --locked --no-dev --no-emit-package blackholememory --format requirements-txt > /tmp/bhm-requirements.txt
+          # orjson is required transitively by LangGraph/LangSmith. The current
+          # upstream release has four advisories with no fixed version yet.
+          # Keep the audit strict for every actionable dependency and revisit
+          # these IDs when upstream publishes a fixed orjson release.
+          uvx --from pip-audit==2.10.0 pip-audit -r /tmp/bhm-requirements.txt --strict \
+            --ignore PYSEC-2026-4403 \
+            --ignore PYSEC-2026-4404 \
+            --ignore PYSEC-2026-4405 \
+            --ignore PYSEC-2026-4406
+
       - name: Run tests
         run: >-
           uv run pytest -q
@@ -61,6 +74,14 @@ jobs:
 
       - name: Hermetic release manifest/trust/build gate
         run: uv run python scripts/validate-release-fixture.py
+
+      - name: Build and install wheel smoke
+        run: |
+          rm -rf /tmp/bhm-dist /tmp/bhm-wheel-env
+          uv run --with build==1.2.2 python -m build --wheel --outdir /tmp/bhm-dist
+          python -m venv /tmp/bhm-wheel-env
+          /tmp/bhm-wheel-env/bin/python -m pip install --no-deps /tmp/bhm-dist/*.whl
+          /tmp/bhm-wheel-env/bin/python -c "import blackholememory; print(blackholememory.__name__)"
 
       - name: Ruff check
         run: uv run ruff check src tests scripts

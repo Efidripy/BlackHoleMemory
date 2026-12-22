@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import socket
 import sys
 from pathlib import Path
@@ -30,6 +31,7 @@ from blackholememory.exact_identifier_index_migration import build_migration_pla
 
 DEFAULT_DATABASE = ROOT / ".runtime" / "live-memory" / "memories.sqlite3"
 ARTIFACT_ROOT = ROOT / ".runtime" / "exact-identifier-index-migration"
+_LOGGER = logging.getLogger(__name__)
 
 
 def _assert_offline() -> None:
@@ -40,8 +42,10 @@ def _assert_offline() -> None:
             raise ExactIdentifierIndexMigrationError("BHM API listener is still active")
     except ExactIdentifierIndexMigrationError:
         raise
-    except OSError:
-        pass
+    except OSError as exc:
+        # A refused loopback connection is the expected offline state. Keep a
+        # bounded diagnostic so transport errors remain visible in debug logs.
+        _LOGGER.debug("offline guard confirmed no BHM API listener: %s", type(exc).__name__)
     try:
         sidecars = [
             process.pid
