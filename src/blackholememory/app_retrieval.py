@@ -11,35 +11,28 @@ from .app_retrieval_context import (
  )
 from fastapi import HTTPException, Query, Request
 from . import app_runtime as rt
-from .retrieval_authority import with_conflicts
+from .retrieval_authority import project_review, search_filters, search_window
 from .app_runtime import ResponseTimeout, _ensure_provider_warmup_ready_sync, _run_bounded_read, _safe_exception_text  # noqa: F401
 from .api_models import SearchRequest, MemoryAdvancedSearchRequest, ContextCompileRequest, AgentContextRequest, ContextTierPromotionRollbackRequest, RetrievalExplainRequest, UtilityFeedbackEventRequest, UnifiedContextCompileRequest, SearchByRefRequest, SearchByUpsertKeyRequest, HybridSearchRequest
 from .config import settings
 from .memory_search_multiproject import authorize_search_projects, resolve_retrieval_projects
-from .mem0_adapter import global_collection_name
-from .mem0_adapter import local_collection_name
-from .context_compiler import MAX_CONTEXT_ITEM_CHARS
-from .context_compiler import compile_context
+from .mem0_adapter import global_collection_name, local_collection_name
+from .context_compiler import MAX_CONTEXT_ITEM_CHARS, compile_context
 from .context_profiles import resolve_context_profile
-from .context_tier_promotion import ContextTierPromotionDisabled  # noqa: F401
-from .context_tier_promotion import ContextTierPromotionError  # noqa: F401
-from .context_tier_promotion import ContextTierPromotionMigrationRequired  # noqa: F401
-from .context_tier_promotion import ContextTierPromotionStale  # noqa: F401
-from .context_tier_promotion import rollback_tier_promotion  # noqa: F401
-from .context_tier_promotion import runtime_enabled as context_tier_promotion_enabled  # noqa: F401
-from .adaptive_profile import recommend_context_profile
-from .adaptive_profile import summarize_explicit_usefulness
+from .context_tier_promotion import (  # noqa: F401
+    ContextTierPromotionDisabled, ContextTierPromotionError, ContextTierPromotionMigrationRequired,
+    ContextTierPromotionStale, rollback_tier_promotion, runtime_enabled as context_tier_promotion_enabled,
+)
+from .sqlite_exact_search import exact_response, revision_terms
+from .adaptive_profile import recommend_context_profile, summarize_explicit_usefulness
 from .context_confidence import assess_context_confidence
-from .feedback_consolidation import FeedbackConsolidationError  # noqa: F401
-from .feedback_consolidation import build_feedback_consolidation_preview  # noqa: F401
+from .feedback_consolidation import FeedbackConsolidationError, build_feedback_consolidation_preview  # noqa: F401
 from .retrieval_explanation import explain_retrieval_hit
 from .runtime_storage import resolve_runtime_storage_config
 from .memory_service import MemoryServiceNotReady  # noqa: F401
 from .utility_feedback import UtilityEvent  # noqa: F401
 from .utility_feedback_store import append_utility_event  # noqa: F401
-from .memory_search_service import MemorySearchDependencies
-from .memory_search_service import MemorySearchService
-from .memory_search_service import read_only_side_effects
+from .memory_search_service import MemorySearchDependencies, MemorySearchService, read_only_side_effects
 from .retrieval_scope import resolve_history_scope
 from .observation_security import redact_secret_text
 from .unified_context import UnifiedContextError
@@ -157,10 +150,11 @@ def _advanced_search_live_memories(request: MemoryAdvancedSearchRequest) -> tupl
         reverse=True,
     )
     ordered = [record for _, record in candidates]
-    total = len(ordered)
-    start = max(request.offset, 0)
-    end = start + max(min(request.limit, 200), 1)
-    window = with_conflicts(rt._memory_service(), rt._canonical_project(project), ordered[start:end]) if ordered else []
+    window, total = search_window(
+        rt._memory_service, project, ordered, request.offset, request.limit,
+        review=bool(query) and not (history.include_historical or request.include_archived
+                or request.as_of or request.valid_from or request.valid_to or request.include_temporal_unknown),
+    )
     _emit_memory_pulses_from_records(window)
     return window, total
 
@@ -367,26 +361,7 @@ async def bhm_search_advanced(request: MemoryAdvancedSearchRequest) -> dict:
             "limit": max(min(request.limit, 200), 1),
             "offset": max(request.offset, 0),
             "query": request.query,
-            "filters": {
-                "project": request.project,
-                "memory_type": request.memory_type,
-                "memory_class": request.memory_class.value if request.memory_class else None,
-                "event_role": request.event_role.value if request.event_role else None,
-                "as_of": request.as_of,
-                "valid_from": request.valid_from,
-                "valid_to": request.valid_to,
-                "include_temporal_unknown": request.include_temporal_unknown,
-                "concepts": request.concepts or [],
-                "files": request.files or [],
-                "include_archived": request.include_archived,
-                "include_logs": request.include_logs,
-                "include_historical": history.include_historical,
-                "domain": request.domain,
-                "semantic_type": request.semantic_type,
-                "priority": request.priority,
-                "freshness_days": history.freshness_days,
-                "history_scope": history.scope,
-            },
+            "filters": search_filters(request, history),
             "side_effects": read_only_side_effects(),
         }
     except Exception as exc:  # broad: fallback-grace boundary converts provider outages to response
@@ -445,6 +420,13 @@ async def bhm_search(request: MemoryAdvancedSearchRequest) -> dict:
         )
     )
     try:
+        if terms := revision_terms(request):
+            exact = await _run_bounded_read(
+                "bhm.search.revision", exact_response, request, terms, app_core_fallback._effective_search_project(request.project),
+                rt._memory_service(), app_core_hit._memory_matches_filters, app_core._serialize_memory_record,
+            )
+            if exact is not None:
+                return exact
         return await service.execute(request)
     except HTTPException:
         raise
@@ -1035,6 +1017,17 @@ async def bhm_utility_feedback_report(
     )
 
 
+async def bhm_knowledge_review(
+    project: str = Query(min_length=1, max_length=160),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    """Return bounded source references for current disagreements, copies and recurring statements."""
+    if project.strip() in {"", "*"}:
+        raise HTTPException(status_code=422, detail="A single project is required")
+    name = app_core_fallback._effective_search_project(project)
+    return await _run_bounded_read("bhm.knowledge_review", project_review, rt._memory_service(), name, limit)
+
+
 async def bhm_utility_feedback_consolidation_preview(
     project: str = Query(min_length=1, max_length=160),
     as_of: str = Query(min_length=20, max_length=64),
@@ -1085,6 +1078,7 @@ def register(app) -> None:
     app.post("/bhm/search/by-upsert-key")(bhm_search_by_upsert_key)
     app.post("/bhm/utility-feedback/event")(bhm_utility_feedback_record)
     app.get("/bhm/utility-feedback/report")(bhm_utility_feedback_report)
+    app.get("/bhm/memory/knowledge-review")(bhm_knowledge_review)
     app.get("/bhm/utility-feedback/consolidation-preview")(bhm_utility_feedback_consolidation_preview)
     app.post("/bhm/context-tier-promotion/rollback")(bhm_context_tier_promotion_rollback)
 

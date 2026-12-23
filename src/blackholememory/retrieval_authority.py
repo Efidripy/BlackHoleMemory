@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from .knowledge_review import review_knowledge, search_view
+
 
 def open_conflicts(
     connection: sqlite3.Connection, project: str, ids: list[str]
@@ -42,7 +44,13 @@ def with_conflicts(service: Any, project: str, records: list[dict]) -> list[dict
     result = []
     for record, identity in zip(records, ids, strict=True):
         metadata = dict(record.get("metadata") or {})
-        metadata.pop("open_temporal_conflict", None)
+        for key in (
+            "open_temporal_conflict",
+            "possible_conflict",
+            "consolidation",
+            "no_direct_answer",
+        ):
+            metadata.pop(key, None)
         if identity in conflicts:
             metadata["open_temporal_conflict"] = True
         result.append({**record, "metadata": metadata})
@@ -52,6 +60,8 @@ def with_conflicts(service: Any, project: str, records: list[dict]) -> list[dict
 def current_metadata(hit: dict, record: dict) -> dict:
     """Keep ranking hints but replace the public record fields from SQLite."""
     metadata = dict(hit.get("metadata") or {})
+    for key in ("possible_conflict", "consolidation", "no_direct_answer"):
+        metadata.pop(key, None)
     canonical = record.get("metadata") or {}
     for key in (
         "raw_title",
@@ -80,12 +90,82 @@ def current_metadata(hit: dict, record: dict) -> dict:
     return metadata
 
 
-def scoped_fallback_records(service: Any, aliases: set[str], include_archived: bool) -> list[dict]:
+def scoped_fallback_records(
+    service: Any, aliases: set[str], include_archived: bool
+) -> list[dict]:
     """Read only the requested project and its registered aliases during an outage."""
     return [
         record
         for project in sorted(aliases)
         for record in service.list_records(
-            project=project, include_archived=include_archived, include_storage_lifecycle=True
+            project=project,
+            include_archived=include_archived,
+            include_storage_lifecycle=True,
         )
     ]
+
+
+def search_window(
+    service_factory,
+    project: str | None,
+    records: list[dict],
+    offset: int,
+    limit: int,
+    *,
+    review: bool,
+):
+    """Review eligible current records before slicing. Preserve history and large result sets."""
+    start = max(offset, 0)
+    end = start + max(min(limit, 200), 1)
+    if not project or not records:
+        return records[start:end], len(records)
+    if review and len(records) <= 5000:
+        current = search_view(
+            with_conflicts(service_factory(), project, records), project=project
+        )
+        return current[start:end], len(current)
+    window = records[start:end]
+    return (with_conflicts(service_factory(), project, window) if window else []), len(
+        records
+    )
+
+
+def search_filters(request, history) -> dict:
+    return {
+        "project": request.project,
+        "memory_type": request.memory_type,
+        "memory_class": request.memory_class.value if request.memory_class else None,
+        "event_role": request.event_role.value if request.event_role else None,
+        "as_of": request.as_of,
+        "valid_from": request.valid_from,
+        "valid_to": request.valid_to,
+        "include_temporal_unknown": request.include_temporal_unknown,
+        "concepts": request.concepts or [],
+        "files": request.files or [],
+        "include_archived": request.include_archived,
+        "include_logs": request.include_logs,
+        "include_historical": history.include_historical,
+        "domain": request.domain,
+        "semantic_type": request.semantic_type,
+        "priority": request.priority,
+        "freshness_days": history.freshness_days,
+        "history_scope": history.scope,
+    }
+
+
+def project_review(service: Any, project: str, limit: int) -> dict:
+    """Analyze the latest bounded page, without exporting or altering its contents."""
+    if not project or project.strip() == "*":
+        raise ValueError("An explicit project is required")
+    rows = service.list_records(
+        project=project, limit=5001, include_storage_lifecycle=True
+    )
+    view = review_knowledge(
+        with_conflicts(service, project, rows[:5000]),
+        project=project,
+        limit=min(limit, 100),
+    )
+    view["scope"] = "current"
+    view["input_truncated"] = len(rows) > 5000
+    view["truncated"] |= view["input_truncated"]
+    return view

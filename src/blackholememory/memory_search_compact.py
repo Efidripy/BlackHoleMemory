@@ -86,6 +86,16 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
                 projected[timestamp] = item.get(timestamp, metadata.get(timestamp))
         if metadata.get("open_temporal_conflict"):
             projected["open_temporal_conflict"] = True
+        if metadata.get("possible_conflict"):
+            projected["possible_conflict"] = True
+        group = metadata.get("consolidation")
+        if (isinstance(group, Mapping) and group.get("reason") == "same_current_content"
+                and isinstance(group.get("member_count"), int) and isinstance(group.get("member_ids"), list)):
+            projected["consolidation"] = {
+                "member_count": group["member_count"],
+                "member_ids": group["member_ids"][:5],
+                "truncated": group["member_count"] > 5,
+            }
         memories.append(projected)
     compact["memories"] = memories
     retrieval = response.get("retrieval") if isinstance(response.get("retrieval"), Mapping) else {}

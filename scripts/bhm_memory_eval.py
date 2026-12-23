@@ -15,6 +15,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from blackholememory.filesystem_boundaries import replace_bytes_safely
+from blackholememory.local_endpoint_policy import open_local_url, read_bounded_response
+from blackholememory.retrieval_metrics import compare_reports, measurement_contract, quality_metrics, score_details
+
 GOLDEN_SCHEMA_VERSION = "bhm.memory-golden.v1"
 
 
@@ -73,12 +80,12 @@ def make_search_request(
     if project:
         headers["X-BHM-Caller-Project"] = str(project)
 
-    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
     start_time = time.perf_counter()
     resp_bytes = b""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp_bytes = resp.read()
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
+        with open_local_url(req, timeout=timeout) as resp:
+            resp_bytes = read_bounded_response(resp, limit=4 * 1024 * 1024)
             latency_ms = (time.perf_counter() - start_time) * 1000.0
             data = json.loads(resp_bytes.decode("utf-8"))
             if not isinstance(data, dict):
@@ -87,7 +94,7 @@ def make_search_request(
     except urllib.error.HTTPError as exc:
         latency_ms = (time.perf_counter() - start_time) * 1000.0
         try:
-            err_body = exc.read()
+            err_body = read_bounded_response(exc)
             byte_len = len(err_body)
         except Exception:
             byte_len = 0
@@ -118,13 +125,21 @@ def evaluate_item(
     latency_ms: float,
     error: str | None,
     top: int,
+    *,
+    abstain: bool = False,
 ) -> dict[str, Any]:
     """Score single question against golden expectations and response payload."""
     item_id = str(item.get("id") or "")
     kind = str(item.get("kind") or "unknown")
     expect_route = item.get("expect_route")
     expect_none = bool(item.get("expect_none", False))
-    expect_any = item.get("expect_any")
+    expect_any = item.get("expect_any") or item.get("expected_ids")
+    if not error and not expect_route and (
+        not isinstance(response_data, dict) or not isinstance(response_data.get("memories"), list)
+        or any(not isinstance(hit, dict) for hit in response_data["memories"])
+    ):
+        error = "Invalid search response"
+    details = score_details(item, response_data, error, top)
 
     is_route = bool(expect_route)
     is_expect_none = expect_none
@@ -170,53 +185,25 @@ def evaluate_item(
                 best_score = float(raw_score)
 
         if is_route:
-            # Route questions are counted separately and do not enter main pass score
-            if expect_route and route_hint:
-                passed = str(route_hint).strip().lower() == str(expect_route).strip().lower()
-            else:
-                passed = False
+            passed = bool(route_hint and str(route_hint).strip().lower() == str(expect_route).strip().lower())
         elif is_expect_none:
-            ans = response_data.get("answerability")
-            if isinstance(ans, dict) and "status" in ans:
-                status_str = str(ans.get("status") or "").strip().lower()
-                if status_str in ("none", "weak") or len(memories) == 0:
-                    passed = True
-                else:
-                    passed = False
-            else:
-                # Legacy response lacking answerability key: passes only if memories list is empty
-                passed = len(memories) == 0
+            # The legacy score tolerates weak suggestions. Explicit abstention must withhold the answer.
+            status = str((answerability or {}).get("status") or "").strip().lower()
+            passed = (not memories and status != "confident") if abstain else (not memories or status in ("none", "weak"))
+        elif details["expected_count"]:
+            rank = details["first_relevant_rank"]
+            passed = rank is not None and rank <= top
         else:
-            candidates = [str(x) for x in (expect_any or [])]
-            found_rank: int | None = None
-            for idx, mem in enumerate(memories):
-                if not isinstance(mem, dict):
-                    continue
-                m_id = str(mem.get("id") or "")
-                m_title = str(mem.get("title") or "")
-                m_content = str(mem.get("content") or mem.get("snippet") or "")
-
-                matched = False
-                for cand in candidates:
-                    cand_lower = cand.lower()
-                    if (
-                        cand_lower == m_id.lower()
-                        or cand_lower in m_id.lower()
-                        or cand_lower in m_title.lower()
-                        or cand_lower in m_content.lower()
-                    ):
-                        matched = True
-                        break
-                if matched:
-                    found_rank = idx + 1
+            candidates = [str(x).lower() for x in (expect_any or []) if str(x).strip()]
+            for idx, mem in enumerate(memories, 1):
+                fields = (mem.get("id"), mem.get("title"), mem.get("content") or mem.get("snippet"))
+                if any(cand in str(field or "").lower() for cand in candidates for field in fields):
+                    rank = idx
+                    passed = rank <= top
                     break
 
-            rank = found_rank
-            passed = found_rank is not None and found_rank <= top
-    else:
-        passed = False
-
     return {
+        **details,
         "id": item_id,
         "kind": kind,
         "is_route": is_route,
@@ -295,6 +282,7 @@ def compute_metrics(results: list[dict[str, Any]], top: int) -> dict[str, Any]:
     route_pass_rate = (route_passed / route_total) if route_total > 0 else 0.0
 
     return {
+        **quality_metrics(results, top),
         "total_questions": len(results),
         "evaluated_questions": len(eval_items),
         "route_questions": route_total,
@@ -309,6 +297,7 @@ def compute_metrics(results: list[dict[str, Any]], top: int) -> dict[str, Any]:
         "overall_pass_rate": round(overall_pass_rate, 4),
         "request_errors": request_errors,
         "latency_ms": {
+            "p50": round(_percentile(latencies, 50), 2),
             "mean": round(mean_latency, 2),
             "p95": round(p95_latency, 2),
         },
@@ -352,6 +341,12 @@ def format_russian_table(summary: dict[str, Any]) -> str:
         "",
     ])
 
+    if summary.get("negative_responses"):
+        lines.append(f"  Ложные ответы {summary['false_answer_rate']:.1%}, уверенные ошибки {summary['false_confident_rate']:.1%}")
+    if summary.get("successful_responses"):
+        lines.append(f"  Деградация {summary['degraded_rate']:.1%}")
+    if summary.get("exact_questions"):
+        lines.append(f"  Precision@{top_k} {summary['precision_at_k']:.3f}, Recall@{top_k} {summary['recall_at_k']:.3f}, MRR {summary['mrr']:.3f}")
     lat = summary.get("latency_ms", {})
     sz = summary.get("response_bytes", {})
     lines.extend([
@@ -401,10 +396,11 @@ def run_evaluation(
 ) -> dict[str, Any]:
     """Run full evaluation over golden questions dataset."""
     items = golden_data.get("items") or []
+    contract = measurement_contract(items, top=top, limit=limit, abstain=abstain, detail=detail, timeout=timeout)
     item_results: list[dict[str, Any]] = []
 
     for item in items:
-        query = str(item.get("q") or "")
+        query = str(item.get("q") or item.get("query") or "")
         project = item.get("project")
         resp_data, resp_bytes, latency, error = make_search_request(
             base_url=base_url,
@@ -424,32 +420,20 @@ def run_evaluation(
             latency_ms=latency,
             error=error,
             top=top,
+            abstain=abstain,
         )
         item_results.append(scored)
 
     summary = compute_metrics(item_results, top=top)
+    summary["refusal_policy"] = "empty_nonconfident" if abstain else "legacy_weak_or_empty"
 
-    clean_items: list[dict[str, Any]] = []
-    for it in item_results:
-        clean_items.append({
-            "id": it["id"],
-            "kind": it["kind"],
-            "passed": it["passed"],
-            "rank": it["rank"],
-            "best_score": it["best_score"],
-            "response_bytes": it["response_bytes"],
-            "latency_ms": round(it["latency_ms"], 2),
-            "top_memories": it["top_memories"],
-            "top_details": it["top_details"],
-            "answerability": it["answerability"],
-            "route_hint": it["route_hint"],
-            "error": it["error"],
-        })
+    for row in item_results:
+        row["latency_ms"] = round(row["latency_ms"], 2)
+    return {"measurement": contract, "summary": summary, "items": item_results}
 
-    return {
-        "summary": summary,
-        "items": clean_items,
-    }
+
+def _save(path: str, data: dict) -> None:
+    replace_bytes_safely(Path(path), json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -459,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--base-url", default="http://127.0.0.1:8000", help="Base URL for BHM service")
     parser.add_argument("--golden", required=True, help="Path to golden questions JSON file")
+    parser.add_argument("--baseline", help="Report recorded with the same questions and settings")
+    parser.add_argument("--comparison-out", help="Write only content-free aggregate metrics and paired deltas")
     parser.add_argument("--out", default=None, help="Path to output JSON evaluation report")
     parser.add_argument("--top", type=int, default=3, help="Top-K cutoff for pass@K (default: 3)")
     parser.add_argument("--limit", type=int, default=10, help="Search memory limit (default: 10)")
@@ -479,7 +465,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        content = golden_path.read_text(encoding="utf-8")
+        content = golden_path.read_text(encoding="utf-8-sig")
         golden_data = json.loads(content)
     except (OSError, json.JSONDecodeError) as exc:
         sys.stderr.write(f"Error reading golden file: {exc}\n")
@@ -498,28 +484,32 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"Error: Token environment variable {args.token_env!r} is not set or empty\n")
         return 2
 
-    report = run_evaluation(
-        golden_data,
-        base_url=args.base_url,
-        token=token,
-        top=args.top,
-        limit=args.limit,
-        abstain=args.abstain,
-        detail=args.detail,
-        timeout=args.timeout,
-    )
-
-    if args.out:
-        out_path = Path(args.out)
-        try:
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        except OSError as exc:
-            sys.stderr.write(f"Error writing output file: {exc}\n")
-            return 2
+    try:
+        if args.comparison_out and not args.baseline:
+            raise ValueError("--comparison-out requires --baseline")
+        paths = [Path(x).resolve() for x in (args.golden, args.baseline, args.out, args.comparison_out) if x]
+        if len(set(paths)) != len(paths):
+            raise ValueError("Inputs and outputs must use distinct paths")
+        settings = dict(top=args.top, limit=args.limit, abstain=args.abstain, detail=args.detail, timeout=args.timeout)
+        if args.baseline:
+            baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8-sig"))
+            if not isinstance(baseline, dict) or baseline.get("measurement") != measurement_contract(golden_data["items"], **settings):
+                raise ValueError("Baseline corpus or settings differ from current run")
+        report = run_evaluation(golden_data, base_url=args.base_url, token=token, **settings)
+        if args.baseline:
+            report["comparison"] = compare_reports(baseline, report)
+            if args.comparison_out:
+                _save(args.comparison_out, report["comparison"])
+        if args.out:
+            _save(args.out, report)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        sys.stderr.write(f"Evaluation failed: {_sanitize_error(str(exc), token)}\n")
+        return 2
 
     table_text = format_russian_table(report["summary"])
     print(table_text)
+    if args.baseline:
+        print(json.dumps(report["comparison"], ensure_ascii=False))
     return 0
 
 

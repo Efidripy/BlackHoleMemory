@@ -44,8 +44,7 @@ from .projection_generation_binding import ProjectionRouteUnavailable
 from .projection_generation_binding import resolve_projection_route
 from . import memory_contracts as _memory_contracts
 from .retention import parse_timestamp
-from .temporal_contract import TemporalValidationError
-from .temporal_contract import temporal_matches
+from .temporal_contract import TemporalValidationError, temporal_matches
 from . import app_core_memory_base as app_core
 from . import app_core_fallback
 from . import app_core_graph
@@ -761,15 +760,16 @@ def _merge_unique_strings(*values: Any) -> list[str]:
     return merged
 
 
-def merge_and_sort_hits(local_hits: list[dict], global_hits: list[dict]) -> list[dict]:
+def merge_and_sort_hits(local_hits: list[dict], global_hits: list[dict], *, by_source: bool = False) -> list[dict]:
     merged: dict[str, dict] = {}
 
     def hit_key(hit: dict, fallback_index: int) -> str:
-        content_key = _normalized_text(_search_hit_content(hit))
+        content_key = "" if by_source else _normalized_text(_search_hit_content(hit))
         if content_key:
             return f"content::{content_key}"
         metadata = hit.get("metadata") or {}
-        stable_id = hit.get("id") or hit.get("source_id") or metadata.get("source_id") or metadata.get("upsert_key")
+        source_id = hit.get("source_id") or metadata.get("source_id")
+        stable_id = (source_id if by_source else None) or hit.get("id") or source_id or metadata.get("upsert_key")
         return f"id::{stable_id or fallback_index}"
 
     def hit_rank(hit: dict) -> tuple[float, int, str]:

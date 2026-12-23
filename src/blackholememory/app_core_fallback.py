@@ -20,6 +20,7 @@ from . import app_runtime as rt
 from .app_runtime import ResponseTimeout, _env_float, _env_int
 from .config import settings
 from .retrieval_authority import current_metadata, with_conflicts
+from .knowledge_review import search_view
 from .retrieval_budget import rerank_in_budget
 from .retrieval_evidence import prioritize_revision
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS
@@ -407,14 +408,9 @@ def _strict_retrieval_hits(
     include_historical: bool = False,
     freshness_days: int | None = None,
     limit: int = 10,
+    review_scope: bool = False,
 ) -> list[dict]:
-    """Hydrate candidates from authoritative SQLite before exposing them.
-
-    Qdrant/Mem0 payloads are only ranking hints.  A missing or stale point is
-    suppressed rather than trusted, which keeps lifecycle, revision, project
-    and typed-filter decisions on the SQLite authority boundary.
-    """
-
+    """Only SQLite owns content, lifecycle, project and typed-filter decisions."""
     source_ids: list[str] = []
     hit_ids: dict[int, str] = {}
     for index, hit in enumerate(hits):
@@ -465,6 +461,8 @@ def _strict_retrieval_hits(
         ):
             continue
         enriched = dict(hit)
+        if review_scope:
+            enriched["_review_record"] = record
         metadata = current_metadata(hit, record)
         enriched.pop("title", None)
         authoritative_metadata = dict(record.get("metadata") or {})
@@ -990,19 +988,22 @@ async def federated_search(
             return []
         return await rt._run_bounded_read(
             "bhm.search.hydrate", _strict_retrieval_hits, items,
-            project_name=project_name, limit=len(items), **filters,
+            project_name=project_name, limit=len(items), review_scope=True, **filters,
         )
 
     # Deduplication compares content. A revoked, stale point must not displace
     # a different live ID whose projected text happened to be identical.
-    filtered = app_core_hit.merge_and_sort_hits(await hydrate(candidates), [])
+    filtered = app_core_hit.merge_and_sort_hits(await hydrate(candidates), [], by_source=True)
     if include_graph_expansion and filtered:
         expanded = await app_core_hit._augment_hits_with_graph_expansion(filtered, project_name, now)
         if expanded is not filtered:
             filtered = await hydrate(expanded)
+    if not (include_historical or temporal_filter_requested or include_archived):
+        filtered = search_view(filtered, project=project_name, hydrated=True)
     # Titles are display data. Feeding them into ranking changes the lexical order.
     titles = {}
     for hit in filtered:
+        hit.pop("_review_record", None)
         metadata = hit["metadata"]
         titles[metadata["source_id"]] = metadata.pop("raw_title", None)
     ranked_hits = length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered))

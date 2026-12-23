@@ -14,7 +14,7 @@ from .context_tier_promotion import (
     ContextTierPromotionDisabled, ContextTierPromotionError, ContextTierPromotionMigrationRequired,
     ContextTierPromotionStale, rollback_tier_promotion, runtime_enabled as context_tier_promotion_enabled,
 )
-from .retrieval_authority import scoped_fallback_records, with_conflicts
+from .retrieval_authority import scoped_fallback_records, search_window
 from .retrieval_evidence import prioritize_revision
 from .feedback_consolidation import FeedbackConsolidationError, build_feedback_consolidation_preview
 from .memory_service import MemoryServiceNotReady
@@ -150,17 +150,16 @@ def _fallback_grace_memories_response(
         freshness_days=freshness_days,
     )
     items = prioritize_revision(query, _fallback_rank_records(query, items))
-    total = len(items)
-    start = max(offset, 0)
-    capped_limit = max(min(limit, 200), 1)
-    window = items[start:start + capped_limit]
-    if project and window:
-        window = with_conflicts(rt._memory_service(), rt._canonical_project(project), window)
+    window, total = search_window(
+        rt._memory_service, rt._canonical_project(project) if project else None, items, offset, limit,
+        review=bool(query) and not (include_historical or include_archived
+                or as_of or valid_from or valid_to or include_temporal_unknown),
+    )
     return {
         "memories": [app_core._serialize_memory_record(item) for item in window],
         "total": total,
-        "limit": capped_limit,
-        "offset": start,
+        "limit": max(min(limit, 200), 1),
+        "offset": max(offset, 0),
         "degraded": True,
         "read_only": True,
         "fallback_grace": app_core_fallback._fallback_grace_meta(route, reason),

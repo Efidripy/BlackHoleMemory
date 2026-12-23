@@ -133,6 +133,8 @@ def assess_answerability(
     if not readable_query(query):
         return {"status": "none", "reason": "unreadable_query", "signals": signals}
     signals["open_temporal_conflict"] = evidence.conflicted
+    possible = bool((memories[0].get("metadata") or {}).get("possible_conflict"))
+    signals["possible_conflict"] = possible
     if evidence.missing_revision:
         return {"status": "none", "reason": "revision_not_found", "signals": signals}
     if evidence.identifiers_match and evidence.top_overlap >= configured.confident_overlap:
@@ -143,12 +145,17 @@ def assess_answerability(
         if strong or exact:
             if evidence.conflicted:
                 return {"status": "weak", "reason": "open_temporal_conflict", "signals": signals}
+            if possible:
+                return {"status": "weak", "reason": "possible_conflict", "signals": signals}
             reason = "strong_top_match" if strong else "exact_identifier_consensus"
             return {"status": "confident", "reason": reason, "signals": signals}
     if configured.rerank_rescue_score > 0 and any(configured.rerank_rescue_score <= grade <= 10 for grade in rerank_scores):
         return {"status": "weak", "reason": "rerank_graded_match", "signals": signals}
     if rescue_score is not None:
         return {"status": "weak", "reason": "semantic_ranked_match", "signals": signals}
+    if ((memories[0].get("metadata") or {}).get("no_direct_answer")
+            and lexical_overlap < configured.confident_overlap and top_score < configured.confident_score):
+        return {"status": "none", "reason": "context_only", "signals": signals}
     if lexical_overlap <= configured.none_overlap and top_score < configured.none_score_ceiling:
         return {"status": "none", "reason": "low_query_coverage", "signals": signals}
     return {"status": "weak", "reason": "partial_query_coverage", "signals": signals}

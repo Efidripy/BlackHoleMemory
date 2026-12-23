@@ -10,8 +10,7 @@ import json
 import os
 from typing import Any, Iterable, Mapping
 
-from .project_registry import canonical_project_id
-from .project_registry import get_default_project_registry
+from .project_registry import canonical_project_id, get_default_project_registry
 
 
 CALLER_TOKEN_ENV = "BHM_CALLER_TOKEN"
@@ -84,6 +83,7 @@ _EXPLICIT_PROJECT_SCOPE_PATHS = frozenset(
         "/bhm/memory/pin",
         "/bhm/memory/vote-quality",
         "/bhm/memory/lint",
+        "/bhm/memory/knowledge-review",
         "/bhm/memory/source-refs",
         "/bhm/memory/source-refs/replace",
         "/bhm/memory/source-refs/detach",

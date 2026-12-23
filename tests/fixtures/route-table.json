@@ -2286,9 +2286,23 @@
     "tags": []
   },
   {
-    "endpoint": "blackholememory.app_retrieval:bhm_utility_feedback_consolidation_preview",
+    "endpoint": "blackholememory.app_retrieval:bhm_knowledge_review",
     "include_in_schema": true,
     "index": 163,
+    "kind": "APIRoute",
+    "methods": [
+      "GET"
+    ],
+    "name": "bhm_knowledge_review",
+    "operation_id": "bhm_knowledge_review_bhm_memory_knowledge_review_get",
+    "path": "/bhm/memory/knowledge-review",
+    "response_model": "builtins.dict",
+    "tags": []
+  },
+  {
+    "endpoint": "blackholememory.app_retrieval:bhm_utility_feedback_consolidation_preview",
+    "include_in_schema": true,
+    "index": 164,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2302,7 +2316,7 @@
   {
     "endpoint": "blackholememory.app_retrieval:bhm_context_tier_promotion_rollback",
     "include_in_schema": true,
-    "index": 164,
+    "index": 165,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2316,7 +2330,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_session_capture_preview",
     "include_in_schema": false,
-    "index": 165,
+    "index": 166,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2330,7 +2344,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_crystallize",
     "include_in_schema": true,
-    "index": 166,
+    "index": 167,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2344,7 +2358,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_hook_compact",
     "include_in_schema": true,
-    "index": 167,
+    "index": 168,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2358,7 +2372,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_hook_idle",
     "include_in_schema": true,
-    "index": 168,
+    "index": 169,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2372,7 +2386,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_hook_queue_status",
     "include_in_schema": true,
-    "index": 169,
+    "index": 170,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2386,7 +2400,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_hook_job_status",
     "include_in_schema": true,
-    "index": 170,
+    "index": 171,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2400,7 +2414,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_synthesis_fact_crystal",
     "include_in_schema": true,
-    "index": 171,
+    "index": 172,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2414,7 +2428,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_insights_search",
     "include_in_schema": true,
-    "index": 172,
+    "index": 173,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2428,7 +2442,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_lessons_list",
     "include_in_schema": true,
-    "index": 173,
+    "index": 174,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2442,7 +2456,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_lessons_strengthen",
     "include_in_schema": true,
-    "index": 174,
+    "index": 175,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2456,7 +2470,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_insights",
     "include_in_schema": true,
-    "index": 175,
+    "index": 176,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2470,7 +2484,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_lessons_create",
     "include_in_schema": true,
-    "index": 176,
+    "index": 177,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2484,7 +2498,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_lessons_search",
     "include_in_schema": true,
-    "index": 177,
+    "index": 178,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2498,7 +2512,7 @@
   {
     "endpoint": "blackholememory.app_hooks:bhm_observe",
     "include_in_schema": true,
-    "index": 178,
+    "index": 179,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2512,7 +2526,7 @@
   {
     "endpoint": "blackholememory.app_mcp:bhm_unified_mcp_contract_preview",
     "include_in_schema": false,
-    "index": 179,
+    "index": 180,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2526,7 +2540,7 @@
   {
     "endpoint": "blackholememory.app_mcp:bhm_capability_router_preview",
     "include_in_schema": false,
-    "index": 180,
+    "index": 181,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2540,7 +2554,7 @@
   {
     "endpoint": "blackholememory.app_mcp:bhm_mcp_http_status",
     "include_in_schema": false,
-    "index": 181,
+    "index": 182,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2554,7 +2568,7 @@
   {
     "endpoint": "blackholememory.app_mcp:bhm_mcp_repair_preview",
     "include_in_schema": true,
-    "index": 182,
+    "index": 183,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2568,7 +2582,7 @@
   {
     "endpoint": "blackholememory.app_mcp:bhm_mcp_repair_reprobe",
     "include_in_schema": true,
-    "index": 183,
+    "index": 184,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2582,7 +2596,7 @@
   {
     "endpoint": "blackholememory.app_mcp:bhm_mcp_repair_reconnect",
     "include_in_schema": true,
-    "index": 184,
+    "index": 185,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2596,7 +2610,7 @@
   {
     "endpoint": "blackholememory.app_mcp:bhm_mcp_repair_rollback",
     "include_in_schema": true,
-    "index": 185,
+    "index": 186,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2610,7 +2624,7 @@
   {
     "endpoint": "blackholememory.app:bhm_surface_report",
     "include_in_schema": true,
-    "index": 186,
+    "index": 187,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2624,7 +2638,7 @@
   {
     "endpoint": "blackholememory.galaxy_routes:bhm_galaxy_data",
     "include_in_schema": true,
-    "index": 187,
+    "index": 188,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2638,7 +2652,7 @@
   {
     "endpoint": "blackholememory.galaxy_routes:bhm_galaxy_stats",
     "include_in_schema": true,
-    "index": 188,
+    "index": 189,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2652,7 +2666,7 @@
   {
     "endpoint": "blackholememory.galaxy_routes:bhm_galaxy_atlas",
     "include_in_schema": false,
-    "index": 189,
+    "index": 190,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2666,7 +2680,7 @@
   {
     "endpoint": "blackholememory.galaxy_routes:bhm_galaxy_view",
     "include_in_schema": true,
-    "index": 190,
+    "index": 191,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2680,7 +2694,7 @@
   {
     "endpoint": "blackholememory.galaxy_routes:bhm_galaxy_classic_view",
     "include_in_schema": true,
-    "index": 191,
+    "index": 192,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2694,7 +2708,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_list",
     "include_in_schema": true,
-    "index": 192,
+    "index": 193,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2708,7 +2722,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_update",
     "include_in_schema": true,
-    "index": 193,
+    "index": 194,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2722,7 +2736,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_archive",
     "include_in_schema": true,
-    "index": 194,
+    "index": 195,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2736,7 +2750,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_used",
     "include_in_schema": true,
-    "index": 195,
+    "index": 196,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2750,7 +2764,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_upsert",
     "include_in_schema": true,
-    "index": 196,
+    "index": 197,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2764,7 +2778,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_merge",
     "include_in_schema": true,
-    "index": 197,
+    "index": 198,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2778,7 +2792,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_detect_duplicates",
     "include_in_schema": true,
-    "index": 198,
+    "index": 199,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2792,7 +2806,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_detect_conflicts",
     "include_in_schema": true,
-    "index": 199,
+    "index": 200,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2806,7 +2820,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_lint",
     "include_in_schema": true,
-    "index": 200,
+    "index": 201,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2820,7 +2834,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_delete_hard",
     "include_in_schema": true,
-    "index": 201,
+    "index": 202,
     "kind": "APIRoute",
     "methods": [
       "DELETE"
@@ -2834,7 +2848,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_batch_archive",
     "include_in_schema": true,
-    "index": 202,
+    "index": 203,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2848,7 +2862,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_batch_delete",
     "include_in_schema": true,
-    "index": 203,
+    "index": 204,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2862,7 +2876,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_batch_link",
     "include_in_schema": true,
-    "index": 204,
+    "index": 205,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2876,7 +2890,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_batch_unlink",
     "include_in_schema": true,
-    "index": 205,
+    "index": 206,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2890,7 +2904,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_by_concept",
     "include_in_schema": true,
-    "index": 206,
+    "index": 207,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2904,7 +2918,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_by_type",
     "include_in_schema": true,
-    "index": 207,
+    "index": 208,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2918,7 +2932,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_set_confidence",
     "include_in_schema": true,
-    "index": 208,
+    "index": 209,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2932,7 +2946,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_pin",
     "include_in_schema": true,
-    "index": 209,
+    "index": 210,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2946,7 +2960,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_vote_quality",
     "include_in_schema": true,
-    "index": 210,
+    "index": 211,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -2960,7 +2974,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_pinned",
     "include_in_schema": true,
-    "index": 211,
+    "index": 212,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2974,7 +2988,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_archived",
     "include_in_schema": true,
-    "index": 212,
+    "index": 213,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -2988,7 +3002,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_source_refs_attach",
     "include_in_schema": true,
-    "index": 213,
+    "index": 214,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3002,7 +3016,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_source_refs_get",
     "include_in_schema": true,
-    "index": 214,
+    "index": 215,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3016,7 +3030,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_timeline",
     "include_in_schema": true,
-    "index": 215,
+    "index": 216,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3030,7 +3044,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_source_refs_replace",
     "include_in_schema": true,
-    "index": 216,
+    "index": 217,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3044,7 +3058,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_source_refs_detach",
     "include_in_schema": true,
-    "index": 217,
+    "index": 218,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3058,7 +3072,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_restore",
     "include_in_schema": true,
-    "index": 218,
+    "index": 219,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3072,7 +3086,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memories_batch_upsert",
     "include_in_schema": true,
-    "index": 219,
+    "index": 220,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3086,7 +3100,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_source_refs_batch",
     "include_in_schema": true,
-    "index": 220,
+    "index": 221,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3100,7 +3114,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_diff",
     "include_in_schema": true,
-    "index": 221,
+    "index": 222,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3114,7 +3128,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_compact",
     "include_in_schema": true,
-    "index": 222,
+    "index": 223,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3128,7 +3142,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_schema_validate",
     "include_in_schema": true,
-    "index": 223,
+    "index": 224,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3142,7 +3156,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_type_migrate",
     "include_in_schema": true,
-    "index": 224,
+    "index": 225,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3156,7 +3170,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_restore_batch",
     "include_in_schema": true,
-    "index": 225,
+    "index": 226,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3170,7 +3184,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_staleness_report",
     "include_in_schema": true,
-    "index": 226,
+    "index": 227,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3184,7 +3198,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_review_queue",
     "include_in_schema": true,
-    "index": 227,
+    "index": 228,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3198,7 +3212,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_triage_queue",
     "include_in_schema": true,
-    "index": 228,
+    "index": 229,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3212,7 +3226,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_merge_preview",
     "include_in_schema": true,
-    "index": 229,
+    "index": 230,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3226,7 +3240,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_redact",
     "include_in_schema": true,
-    "index": 230,
+    "index": 231,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3240,7 +3254,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_secret_scan_existing_memories",
     "include_in_schema": true,
-    "index": 231,
+    "index": 232,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3254,7 +3268,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_alias_add",
     "include_in_schema": true,
-    "index": 232,
+    "index": 233,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3268,7 +3282,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_alias_remove",
     "include_in_schema": true,
-    "index": 233,
+    "index": 234,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3282,7 +3296,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_alias_resolve",
     "include_in_schema": true,
-    "index": 234,
+    "index": 235,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3296,7 +3310,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_usage_stats",
     "include_in_schema": true,
-    "index": 235,
+    "index": 236,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3310,7 +3324,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_restore_hard_deleted_preview",
     "include_in_schema": true,
-    "index": 236,
+    "index": 237,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3324,7 +3338,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_gc_candidates",
     "include_in_schema": true,
-    "index": 237,
+    "index": 238,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3338,7 +3352,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_compaction_report",
     "include_in_schema": true,
-    "index": 238,
+    "index": 239,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3352,7 +3366,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_changelog",
     "include_in_schema": true,
-    "index": 239,
+    "index": 240,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3366,7 +3380,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_normalize_metadata",
     "include_in_schema": true,
-    "index": 240,
+    "index": 241,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3380,7 +3394,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_links_get",
     "include_in_schema": true,
-    "index": 241,
+    "index": 242,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3394,7 +3408,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_link_create",
     "include_in_schema": true,
-    "index": 242,
+    "index": 243,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3408,7 +3422,7 @@
   {
     "endpoint": "blackholememory.memory_routes:bhm_memory_link_delete",
     "include_in_schema": true,
-    "index": 243,
+    "index": 244,
     "kind": "APIRoute",
     "methods": [
       "DELETE"
@@ -3422,7 +3436,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_map_get",
     "include_in_schema": true,
-    "index": 244,
+    "index": 245,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3436,7 +3450,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_projects",
     "include_in_schema": true,
-    "index": 245,
+    "index": 246,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3450,7 +3464,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_resolve",
     "include_in_schema": true,
-    "index": 246,
+    "index": 247,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3464,7 +3478,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_retirement_preview",
     "include_in_schema": true,
-    "index": 247,
+    "index": 248,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3478,7 +3492,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_retirement_apply",
     "include_in_schema": true,
-    "index": 248,
+    "index": 249,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3492,7 +3506,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_map_upsert",
     "include_in_schema": true,
-    "index": 249,
+    "index": 250,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3506,7 +3520,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_rebuild_project_summary",
     "include_in_schema": true,
-    "index": 250,
+    "index": 251,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3520,7 +3534,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_summary_get",
     "include_in_schema": true,
-    "index": 251,
+    "index": 252,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3534,7 +3548,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_summary_pin",
     "include_in_schema": true,
-    "index": 252,
+    "index": 253,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3548,7 +3562,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_summary_list",
     "include_in_schema": true,
-    "index": 253,
+    "index": 254,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3562,7 +3576,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_summary_refresh_all",
     "include_in_schema": true,
-    "index": 254,
+    "index": 255,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3576,7 +3590,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_memory_heatmap",
     "include_in_schema": true,
-    "index": 255,
+    "index": 256,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3590,7 +3604,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_summary_compare",
     "include_in_schema": true,
-    "index": 256,
+    "index": 257,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3604,7 +3618,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_map_compare",
     "include_in_schema": true,
-    "index": 257,
+    "index": 258,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3618,7 +3632,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_project_similarity_report",
     "include_in_schema": true,
-    "index": 258,
+    "index": 259,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3632,7 +3646,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_profile",
     "include_in_schema": true,
-    "index": 259,
+    "index": 260,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3646,7 +3660,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_slots",
     "include_in_schema": true,
-    "index": 260,
+    "index": 261,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3660,7 +3674,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_slot",
     "include_in_schema": true,
-    "index": 261,
+    "index": 262,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3674,7 +3688,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_slot_create",
     "include_in_schema": true,
-    "index": 262,
+    "index": 263,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3688,7 +3702,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_slot_append",
     "include_in_schema": true,
-    "index": 263,
+    "index": 264,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3702,7 +3716,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_slot_replace",
     "include_in_schema": true,
-    "index": 264,
+    "index": 265,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3716,7 +3730,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_slot_delete",
     "include_in_schema": true,
-    "index": 265,
+    "index": 266,
     "kind": "APIRoute",
     "methods": [
       "DELETE"
@@ -3730,7 +3744,7 @@
   {
     "endpoint": "blackholememory.app_projects:bhm_slot_reflect",
     "include_in_schema": true,
-    "index": 266,
+    "index": 267,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3744,7 +3758,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_shared_memory_policy_evaluate",
     "include_in_schema": true,
-    "index": 267,
+    "index": 268,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3758,7 +3772,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_shared_memory_read",
     "include_in_schema": true,
-    "index": 268,
+    "index": 269,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3772,7 +3786,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_consolidation_change_set_preview",
     "include_in_schema": true,
-    "index": 269,
+    "index": 270,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3786,7 +3800,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_consolidation_change_set_review",
     "include_in_schema": true,
-    "index": 270,
+    "index": 271,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3800,7 +3814,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_status",
     "include_in_schema": true,
-    "index": 271,
+    "index": 272,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3814,7 +3828,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_create",
     "include_in_schema": true,
-    "index": 272,
+    "index": 273,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3828,7 +3842,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_semantic_proposal",
     "include_in_schema": true,
-    "index": 273,
+    "index": 274,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3842,7 +3856,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_semantic_shadow_metrics",
     "include_in_schema": true,
-    "index": 274,
+    "index": 275,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3856,7 +3870,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_list",
     "include_in_schema": true,
-    "index": 275,
+    "index": 276,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3870,7 +3884,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_inspect",
     "include_in_schema": true,
-    "index": 276,
+    "index": 277,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3884,7 +3898,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_validate",
     "include_in_schema": true,
-    "index": 277,
+    "index": 278,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3898,7 +3912,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_dry_run",
     "include_in_schema": true,
-    "index": 278,
+    "index": 279,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3912,7 +3926,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_decide",
     "include_in_schema": true,
-    "index": 279,
+    "index": 280,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3926,7 +3940,7 @@
   {
     "endpoint": "blackholememory.app_governed:bhm_governed_consolidation_apply",
     "include_in_schema": true,
-    "index": 280,
+    "index": 281,
     "kind": "APIRoute",
     "methods": [
       "POST"
@@ -3940,7 +3954,7 @@
   {
     "endpoint": "blackholememory.app:openapi_public",
     "include_in_schema": false,
-    "index": 281,
+    "index": 282,
     "kind": "APIRoute",
     "methods": [
       "GET"
@@ -3954,7 +3968,7 @@
   {
     "endpoint": "blackholememory.app:openapi_admin",
     "include_in_schema": false,
-    "index": 282,
+    "index": 283,
     "kind": "APIRoute",
     "methods": [
       "GET"

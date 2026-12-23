@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import os
 import re
-import threading
 import time
-from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 import httpx
 
+from .rerank_cache import Grades, ScoreCache, score_key
 from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, record_call, rerank_uses_paid
 
 
@@ -24,9 +23,7 @@ _MAX_TOKENS = 25
 _LISTWISE_MAX_TOKENS = 120
 _LISTWISE3_MAX_TOKENS = 300
 _LISTWISE_PROMPT_LIMIT = 12000
-_CACHE_LIMIT = 512
-_CACHE: OrderedDict[tuple[str, str, str], float] = OrderedDict()
-_CACHE_LOCK = threading.Lock()
+_CACHE = ScoreCache()
 
 _SYSTEM_PROMPT = (
     "Ты — эксперт по оценке релевантности документов поисковому запросу. "
@@ -53,9 +50,9 @@ _LISTWISE3_SYSTEM_PROMPT = (
     "irrelevant - другая тема, пустые общие слова. "
     "Используй только номера из списка. "
     "Внутри direct_answers отсортируй от самого важного к менее важному. "
-    "Сначала кратко (одно-два предложения) напиши analysis, затем списки. "
+    "Если прямого ответа нет, оставь direct_answers пустым. Возвращай только номера без пояснений. "
     'Ответ строго валидный JSON без markdown: '
-    '{"analysis": "...", "direct_answers": [...], "useful_context": [...], "irrelevant": [...]}'
+    '{"direct_answers": [...], "useful_context": [...], "irrelevant": [...]}'
 )
 
 
@@ -172,44 +169,6 @@ def _hit_title(hit: Mapping[str, Any]) -> str:
     return str(hit.get("title") or metadata.get("raw_title") or "")
 
 
-def _memory_id(hit: Mapping[str, Any]) -> str:
-    metadata = hit.get("metadata") if isinstance(hit.get("metadata"), Mapping) else {}
-    return str(
-        hit.get("memory_id")
-        or hit.get("source_id")
-        or hit.get("id")
-        or metadata.get("memory_id")
-        or metadata.get("source_id")
-        or metadata.get("mem0_hit_id")
-        or ""
-    )
-
-
-def _cache_key(query: str, hit: Mapping[str, Any]) -> tuple[str, str, str]:
-    content = _hit_content(hit)
-    metadata = hit.get("metadata") if isinstance(hit.get("metadata"), Mapping) else {}
-    content_sha = str(hit.get("content_sha256") or metadata.get("content_sha256") or "")
-    if not content_sha:
-        content_sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    return query, _memory_id(hit), content_sha
-
-
-def _cached(key: tuple[str, str, str]) -> float | None:
-    with _CACHE_LOCK:
-        value = _CACHE.get(key)
-        if value is not None:
-            _CACHE.move_to_end(key)
-        return value
-
-
-def _store(key: tuple[str, str, str], score: float) -> None:
-    with _CACHE_LOCK:
-        _CACHE[key] = score
-        _CACHE.move_to_end(key)
-        while len(_CACHE) > _CACHE_LIMIT:
-            _CACHE.popitem(last=False)
-
-
 def _parse_score(text: str) -> float:
     value = text.strip()
     if value.startswith("```"):
@@ -222,7 +181,7 @@ def _parse_score(text: str) -> float:
     if not isinstance(parsed, Mapping) or "score" not in parsed:
         raise ValueError("missing rerank score")
     score = float(parsed["score"])
-    if score < 0 or score > 10:
+    if not math.isfinite(score) or score < 0 or score > 10:
         raise ValueError("rerank score outside range")
     return score
 
@@ -548,113 +507,119 @@ async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[s
     endpoint = f"{base_url}/chat/completions"
 
     mode = _setting("BHM_LLM_RERANK_MODE", "listwise3")
-    if mode == "listwise3":
-        async with httpx.AsyncClient(
+    paid = rerank_uses_paid()
+    options = local_chat_kwargs()
+    prompt = {
+        "listwise": _LISTWISE_SYSTEM_PROMPT,
+        "listwise3": _LISTWISE3_SYSTEM_PROMPT,
+    }.get(mode, _SYSTEM_PROMPT)
+
+    def key_for(candidates: Sequence[Mapping[str, Any]]) -> bytes:
+        return score_key(
+            query,
+            candidates,
+            endpoint=endpoint,
+            model=model,
+            mode=mode,
+            paid=paid,
+            system_prompt=prompt,
+            options=options,
+        )
+
+    def client_for_request() -> httpx.AsyncClient:
+        return httpx.AsyncClient(
             timeout=timeout_s,
             trust_env=False,
             follow_redirects=False,
             headers=auth_headers(),
-        ) as client:
-            try:
-                direct_answers, useful_context, irrelevant = await asyncio.wait_for(
+        )
+
+    async def listwise_scores() -> Grades:
+        # Keep the HTTP client inside the shared operation. A cancelled waiter
+        # must not close a client that another waiter is still using.
+        async with client_for_request() as client:
+            if mode == "listwise3":
+                direct, context, irrelevant = await asyncio.wait_for(
                     _request_listwise3(client, endpoint, model, query, selected, timeout_s),
                     timeout=timeout_s,
                 )
-            except Exception:
-                return list(hits)
-        # Unnamed candidates receive 4.0 so context is soft-retained without qualifying as confirmed (>= 5.0).
-        scores = {index: 4.0 for index in range(len(selected))}
-        for cid in irrelevant:
-            scores[cid - 1] = 1.5
-        for cid in useful_context:
-            scores[cid - 1] = 4.6
-        for rank, cid in enumerate(direct_answers):
-            scores[cid - 1] = max(5.0, 10.0 - 0.35 * rank)
-        return _apply_scores_and_rank(hits, selected, scores, top_n)
-
-    if mode == "listwise":
-        async with httpx.AsyncClient(
-            timeout=timeout_s,
-            trust_env=False,
-            follow_redirects=False,
-            headers=auth_headers(),
-        ) as client:
-            try:
+                scores = [4.0] * len(selected)
+                for cid in irrelevant:
+                    scores[cid - 1] = 1.5
+                for cid in context:
+                    scores[cid - 1] = 4.6
+                for rank, cid in enumerate(direct):
+                    scores[cid - 1] = max(5.0, 10.0 - 0.35 * rank)
+            else:
                 order, answers = await asyncio.wait_for(
                     _request_listwise(client, endpoint, model, query, selected, timeout_s),
                     timeout=timeout_s,
                 )
-            except Exception:
-                return list(hits)
-        scores = {index: 2.0 for index in range(len(selected))}
-        for rank, candidate_number in enumerate(order):
-            score = max(5.0, 10.0 - 0.35 * rank)
-            if not answers:
-                score = min(score, 7.0)
-            scores[candidate_number - 1] = score
-        return _apply_scores_and_rank(hits, selected, scores, top_n)
+                scores = [2.0] * len(selected)
+                for rank, cid in enumerate(order):
+                    score = max(5.0, 10.0 - 0.35 * rank)
+                    scores[cid - 1] = score if answers else min(score, 7.0)
+            return tuple(scores)
 
-    scores: dict[int, float] = {}
-    failed = False
-    pending: list[tuple[int, dict[str, Any], tuple[str, str, str]]] = []
-    for index, hit in enumerate(selected):
-        key = _cache_key(query, hit)
-        cached = _cached(key)
-        if cached is not None:
-            scores[index] = cached
-        else:
-            pending.append((index, hit, key))
-    if pending:
+    if mode in {"listwise3", "listwise"}:
+        try:
+            grades = await _CACHE.get(key_for(selected), listwise_scores)
+        except Exception:
+            return list(hits)
+    else:
         semaphore = asyncio.Semaphore(concurrency)
+        session_lock = asyncio.Lock()
+        stack = AsyncExitStack()
+        session: httpx.AsyncClient | None = None
+        users = 0
 
-        async def score_one(
-            client: httpx.AsyncClient,
-            index: int,
-            hit: dict[str, Any],
-            key: tuple[str, str, str],
-        ) -> None:
-            nonlocal failed
+        @asynccontextmanager
+        async def pointwise_client() -> AsyncIterator[httpx.AsyncClient]:
+            # Only actual model calls use the connection pool. A shared
+            # computation can outlive the caller that started this batch.
+            nonlocal session, users
+            async with session_lock:
+                if session is None:
+                    session = await stack.enter_async_context(client_for_request())
+                users += 1
             try:
-                async with semaphore:
-                    score = await asyncio.wait_for(
+                yield session
+            finally:
+                async with session_lock:
+                    users -= 1
+                    if not users:
+                        session = None
+                        await stack.aclose()
+
+        async def score_one(hit: dict[str, Any]) -> float:
+            async def compute() -> Grades:
+                async with semaphore, pointwise_client() as client:
+                    grade = await asyncio.wait_for(
                         _request_score(client, endpoint, model, query, hit, timeout_s),
                         timeout=timeout_s,
                     )
-            except Exception:
-                failed = True
-                return
-            _store(key, score)
-            scores[index] = score
+                    return (grade,)
 
-        async with httpx.AsyncClient(
-            timeout=timeout_s,
-            trust_env=False,
-            follow_redirects=False,
-            headers=auth_headers(),
-        ) as client:
-            await asyncio.gather(*(score_one(client, index, hit, key) for index, hit, key in pending))
-    if failed or not scores:
-        return list(hits)
-    for index, score in scores.items():
-        metadata = dict(selected[index].get("metadata") or {})
-        metadata["llm_rerank_score"] = score
-        selected[index]["metadata"] = metadata
-    blend = _blend()
-    span = max(len(selected) - 1, 1)
+            return (await _CACHE.get(key_for([hit]), compute))[0]
 
-    def sort_key(item: tuple[int, dict[str, Any]]) -> tuple[float, int]:
-        index = item[0]
-        base = scores.get(index, -1.0)
-        if base >= 0 and blend:
-            base += blend * 10.0 * (1.0 - index / span)
-        return base, -index
+        results = await asyncio.gather(*(score_one(hit) for hit in selected), return_exceptions=True)
+        if any(isinstance(result, BaseException) for result in results):
+            return list(hits)
+        grades = tuple(float(result) for result in results)
 
-    ranked = sorted(enumerate(selected), key=sort_key, reverse=True)
-    return [hit for _, hit in ranked] + list(hits[top_n:])
+    no_direct = mode == "listwise3" and all(grade < 5 for grade in grades)
+    for hit in selected:
+        metadata = dict(hit.get("metadata") or {})
+        metadata.pop("no_direct_answer", None)
+        if no_direct:
+            metadata["no_direct_answer"] = True
+        hit["metadata"] = metadata
+
+    # Reapply scores to this caller's current metadata, tail and blend, never a cached hit.
+    return _apply_scores_and_rank(hits, selected, dict(enumerate(grades)), top_n)
 
 
 def clear_rerank_cache() -> None:
     """Clear the process-local score cache (used by tests and operators)."""
 
-    with _CACHE_LOCK:
-        _CACHE.clear()
+    _CACHE.clear()
