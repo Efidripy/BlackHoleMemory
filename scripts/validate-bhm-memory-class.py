@@ -8,8 +8,8 @@ import json
 import shutil
 import sqlite3
 import tempfile
-from pathlib import Path
 import sys
+from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
@@ -47,9 +47,11 @@ def _check() -> dict:
     try:
         root = Path(raw_root)
         database, backup = _fixture(root)
-        before = database.read_bytes()
-        plan = build_migration_plan(database, backup)
-        plan_read_only = database.read_bytes() == before
+        # A committed change may still be in the WAL rather than the main file.
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader:
+            before = reader.serialize()
+            plan = build_migration_plan(database, backup)
+            plan_read_only = reader.serialize() == before
         result = apply_migration(
             database,
             backup,
@@ -73,9 +75,7 @@ def _check() -> dict:
             "post_commit_confirmation": result.get("post_commit_confirmation"),
         }
     finally:
-        # Windows can retain a transient SQLite sidecar handle briefly after a
-        # read-only fingerprint.  Fixture cleanup is best-effort and never
-        # touches the live runtime tree.
+        # Windows may retain a sidecar handle briefly after a read.
         shutil.rmtree(raw_root, ignore_errors=True)
 
 

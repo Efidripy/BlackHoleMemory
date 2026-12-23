@@ -6,7 +6,10 @@ import pytest
 from blackholememory.memory_search_compact import apply_abstain, compact_search_response
 from blackholememory.retrieval_authority import current_metadata, search_window
 from blackholememory.retrieval_confidence import assess_answerability
-from blackholememory.retrieval_corroboration import preserve_consensus
+from blackholememory.retrieval_corroboration import (
+    preserve_consensus,
+    protect_joint_leader,
+)
 from blackholememory.retrieval_time import assess_time
 
 
@@ -90,6 +93,20 @@ def test_roadmap_name_is_not_a_resource_setup_instruction():
     for text in ("Roadmap: Orion/IaC", "Orion. Set up another server."):
         assert not check(query, [hit(text, 0.99, llm_rerank_score=10)])["memories"]
     assert check(query, [hit("Настроить сервер Orion можно через панель.")])["memories"]
+
+
+def test_joint_leader_protected_before_optional_rerank_without_overriding_close_calls():
+    preferred = hit(score=0.52, semantic_rank=7, lexical_rank=2)
+    leader = hit(score=0.68, lexical_rank=1)
+    assert protect_joint_leader([preferred, leader]) == [leader, preferred]
+    for other in (hit(score=0.67), hit(score=0.41, lexical_rank=1)):
+        rows = [preferred, other]
+        assert protect_joint_leader(rows) is rows
+    for first in (hit(score=0.65), hit(score=0.71)):
+        rows = [first, leader]
+        assert protect_joint_leader(rows) is rows
+    leader["metadata"]["possible_conflict"] = True
+    assert protect_joint_leader([preferred, leader])[0] is preferred
 
 
 def test_model_can_reorder_but_not_displace_every_two_channel_match():

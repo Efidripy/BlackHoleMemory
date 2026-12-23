@@ -44,6 +44,30 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
     return True
 
 
+def protect_joint_leader(hits: list[dict]) -> list[dict]:
+    """Keep a clear first-place match in both channels ahead of type priors."""
+    if len(hits) < 2:
+        return hits
+    leader = hits[0].get("score")
+    if type(leader) not in (int, float):
+        return hits
+    for index, hit in enumerate(hits[1:10], start=1):
+        meta = hit.get("metadata") or {}
+        if meta.get("semantic_rank") != 1 or meta.get("lexical_rank") != 1:
+            continue
+        score = hit.get("score")
+        if (
+            type(score) in (int, float)
+            and 0.6 <= score <= 1
+            and score - leader >= 0.05
+            and not meta.get("open_temporal_conflict")
+            and not meta.get("possible_conflict")
+            and not meta.get("no_direct_answer")
+        ):
+            return [hit, *hits[:index], *hits[index + 1 :]]
+    return hits
+
+
 def preserve_consensus(hits: list[dict]) -> list[dict]:
     """Keep one jointly supported candidate when a model displaces all of them.
 
