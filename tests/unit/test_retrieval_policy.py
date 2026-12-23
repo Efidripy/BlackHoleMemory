@@ -60,6 +60,10 @@ def test_conditional_and_purpose_are_not_separate_historical_requests():
     assert len(split_parts("Где журнал сервера и на какой диск пишутся копии?")) == 2
     assert not historical_question("Как был настроен шлюз и где найти журнал?")
     assert historical_question("Как был настроен шлюз в марте и где найти журнал?")
+    assert historical_question(
+        "After the client was updated, what was the default timeout?"
+    )
+    assert not split_parts("When the client was updated, what was the default timeout?")
 
 
 @pytest.mark.parametrize(
@@ -203,6 +207,20 @@ def test_leading_prompt_does_not_consume_the_body():
     text = "Вопросы: Как устроен кэш?\nИсточником данных служит SQLite."
     compact = compact_search_response({"query": "кэш", "memories": [hit("a", text)]})
     assert compact["memories"][0]["snippet"] == "Источником данных служит SQLite."
+
+
+def test_long_question_distinguishes_matching_sections_from_verified_coverage():
+    query = "Зачем в AL-83 изменили работу драйверов? Какой предел ожидания добавили в AL-97?"
+    rows = [
+        hit("x", "AL-83: the driver lifecycle is now serialized."),
+        hit("y", "AL-97: timeout is bounded to 30s."),
+    ]
+    parts = evaluate(Request(query=query), rows)["signals"]["parts"]
+    assert parts["candidate_positions"] == [1, 2]
+    assert parts["status"] == "context_only" and parts["covered"] == 0
+    rows[1]["metadata"]["project"] = "elsewhere"
+    parts = evaluate(Request(query=query), rows)["signals"]["parts"]
+    assert parts["candidate_positions"] == [1, None]
 
 
 def test_clause_context_does_not_inflate_coverage_or_replace_direct_answers():

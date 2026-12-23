@@ -6,6 +6,7 @@ import re
 
 from .retrieval_language import _GENERIC, _PART, _concepts, _words, compare_language
 from .retrieval_evidence import strip_questions
+from .retrieval_supporting import _WORD, _anchors, _terms, _literal
 
 _WINDOW = 24
 _MAX_PARTS = 6
@@ -24,6 +25,9 @@ _APPENDIX = re.compile(
     r"(?im)^[ \t]*(?:вопросы|questions|синонимы|synonyms|generated questions)\s*:"
 )
 _EXCLUDED = ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
+_CONDITION = re.compile(
+    rf"^(?:if|when|after|in|если|когда|после)\b[^,;?]{{2,200}},\s*(?={_QUESTION})", re.I
+)
 
 
 def split_parts(query: str) -> list[str]:
@@ -36,7 +40,7 @@ def split_parts(query: str) -> list[str]:
     ]
     # "If the service stops, how do I restart it?" has one question.
     # Keep introductory conditions attached rather than counting them as answers.
-    if len(parts) >= 2 and re.match(r"^(?:if|если)\b", parts[0], re.I):
+    if len(parts) >= 2 and _CONDITION.match(query.strip()):
         parts[:2] = [parts[0] + ", " + parts[1]]
     if len(parts) == 2 and parts[1].casefold() in {
         "что делать",
@@ -102,6 +106,62 @@ def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
     return support
 
 
+def _anchor_positions(parts, records, positions):
+    """Distinguish a located passage from a fully supported answer.
+
+    Long questions with technical nouns often have little surface overlap
+    with a terse statement. Locate names and identifiers in the body without
+    allowing a heading, the generated appendix or another project to supply them.
+    """
+    anchors = []
+    for part in parts:
+        words = _WORD.findall(part)
+        required, quoted = _anchors(part, words)
+        required -= {"если", "после", "при", "when", "after", "the"}
+        anchors.append((required, quoted, _terms(words)))
+    located = list(positions)
+    for index, row in enumerate(records[:_WINDOW], 1):
+        if _project(row) != _project(records[0]) or not _passage(row):
+            continue
+        body = str(row.get("content") or row.get("memory") or "")
+        body = _APPENDIX.split(strip_questions(body[:12288]), maxsplit=1)[0]
+        for line in body.splitlines():
+            if not 20 <= len(line) <= 1600 or line.rstrip().endswith("?"):
+                continue
+            if re.match(
+                r"(?i)^\s*(?:title|заголовок|next|checks|status|tags)\s*:", line
+            ):
+                continue
+            words = _WORD.findall(line)
+            tokens = list(map(_literal, words))
+            found = _terms(words)
+            for i, (required, quoted, terms) in enumerate(anchors):
+                if located[i] or len(terms) < 3 or not required.issubset(tokens):
+                    continue
+                if any(
+                    not any(
+                        tuple(tokens[j : j + len(q)]) == q for j in range(len(tokens))
+                    )
+                    for q in quoted
+                ):
+                    continue
+                common = terms & found
+                # Unique mixed identifiers can locate a passage even across
+                # languages. They are never proof that every clause was answered.
+                mixed = any(
+                    any(c.isdigit() for c in w) and any(c.isalpha() for c in w)
+                    for w in required
+                )
+                distinct = all(
+                    common - other for j, (_, _, other) in enumerate(anchors) if j != i
+                )
+                if distinct and (
+                    mixed or len(common) >= 3 or (required and len(common) >= 2)
+                ):
+                    located[i] = index
+    return located
+
+
 def rank_parts(query: str, records: list[dict]) -> list[dict]:
     """Greedily fill two slots by marginal coverage, preserving other projects."""
     parts = split_parts(query)
@@ -148,6 +208,13 @@ def assess_parts(query: str, memories: list[dict], base: dict) -> dict:
         "status": "complete" if complete else "partial" if covered else "unsupported",
         "positions": positions,
     }
+    if not complete:
+        located = _anchor_positions(parts, memories, positions)
+        if located != positions:
+            detail["candidate_positions"] = located
+            detail["located"] = sum(pos is not None for pos in located)
+            if not covered:
+                detail["status"] = "context_only"
     result = {**base, "signals": {**(base.get("signals") or {}), "parts": detail}}
     if not complete and base.get("status") == "confident":
         result.update(status="weak", reason="incomplete_parts")
