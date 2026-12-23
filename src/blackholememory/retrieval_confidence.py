@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from .retrieval_corroboration import corroborated, missing_subjects
 from .retrieval_evidence import assess_text, exact_consensus, readable_query
 
 
@@ -28,15 +29,13 @@ class AnswerabilityThresholds:
     confident_score: float = 0.6
     confident_overlap: float = 0.45
     none_overlap: float = 0.25
-    # Optional cap on the vector score of a "none" answer; off by default because off-topic queries
-    # still reach high vector scores against generic records and would leak into the prompt context.
+    # Generic records can also score highly. The optional score ceiling defaults to off.
     none_score_ceiling: float = 10.0
-    # Optional semantic rescue for paraphrases. It is disabled unless both thresholds are positive.
+    # Operator-configured rescue requires both thresholds.
     semantic_rescue_score: float = 0.0
     semantic_rescue_rank: float = 0.0
     semantic_rescue_overlap: float = 0.05
     semantic_rescue_memory_types: tuple[str, ...] = ()
-    # Optional rescue by the LLM rerank grade (0-10) of the best of the top hits; disabled at 0.
     rerank_rescue_score: float = 0.0
 
     @classmethod
@@ -137,6 +136,8 @@ def assess_answerability(
     signals["possible_conflict"] = possible
     if evidence.missing_revision:
         return {"status": "none", "reason": "revision_not_found", "signals": signals}
+    if missing_subjects(query, memories):
+        return {"status": "none", "reason": "missing_named_subjects", "signals": signals}
     if (memories[0].get("metadata") or {}).get("reviewed_relevance") and not (possible or evidence.conflicted):
         return {"status": "weak", "reason": "reviewed_relevance", "signals": signals}
     if evidence.identifiers_match and evidence.top_overlap >= configured.confident_overlap:
@@ -159,5 +160,8 @@ def assess_answerability(
             and lexical_overlap < configured.confident_overlap and top_score < configured.confident_score):
         return {"status": "none", "reason": "context_only", "signals": signals}
     if lexical_overlap <= configured.none_overlap and top_score < configured.none_score_ceiling:
+        if corroborated(query, memories[0], scores, semantic_rank=semantic_rank, lexical_rank=lexical_rank,
+                        grade=top_rerank, signals=signals):
+            return {"status": "weak", "reason": "corroborated_paraphrase", "signals": signals}
         return {"status": "none", "reason": "low_query_coverage", "signals": signals}
     return {"status": "weak", "reason": "partial_query_coverage", "signals": signals}

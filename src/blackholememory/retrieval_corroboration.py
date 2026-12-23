@@ -1,0 +1,89 @@
+"""Conservative corroboration for weak answers without changing model scores."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping
+
+from .retrieval_evidence import strip_questions
+from .retrieval_language import compare_language, is_language_term
+
+_NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
+_GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
+_COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{2,48})+\b")
+
+
+def _text(item: Mapping[str, Any]) -> str:
+    metadata = item.get("metadata") or {}
+    title = item.get("title") or metadata.get("raw_title") or ""
+    body = str(item.get("content") or item.get("memory") or "")
+    return f"{str(title)[:400]}\n{strip_questions(body[:16384])}"
+
+
+def missing_subjects(query: str, memories: list[dict]) -> bool:
+    """A model grade cannot support two absent named products in a mixed-language question."""
+    if len(query) > 512 or not re.search("[а-яА-ЯёЁ]", query):
+        return False
+    names = {
+        name.casefold() for name in _NAME.findall(query) if not is_language_term(name)
+    } - _GENERIC
+    if len(names) < 2:
+        return False
+    for hit in memories[:3]:
+        words = set(re.findall(r"[a-z]+", _text(hit).casefold()))
+        if names & words:
+            return False
+    return True
+
+
+def corroborated(
+    query: str,
+    item: dict,
+    scores: list[float],
+    *,
+    semantic_rank: float | None,
+    lexical_rank: float | None,
+    grade: float | None,
+    signals: dict,
+) -> bool:
+    """Rescue only the same top record. An LLM rejection and conflicting facts retain precedence."""
+    meta = item.get("metadata") or {}
+    if (
+        not signals["identifiers_match"]
+        or signals["open_temporal_conflict"]
+        or signals["possible_conflict"]
+        or meta.get("no_direct_answer")
+        or meta.get("retrieval_route") in {"alias", "exact-identifier", "lesson"}
+        or (grade is not None and not 5 <= grade <= 10)
+        or semantic_rank != 1
+        or lexical_rank not in (1, 2, 3)
+        or not 0.45 <= scores[0] <= 1
+    ):
+        return False
+    match = compare_language(query, _text(item))
+    signals["language_match"] = {
+        "matched": match.matched,
+        "terms": match.total,
+        "expanded": match.expanded,
+        "coverage": round(match.coverage, 4),
+        "safe": match.safe,
+    }
+    if not match.safe or match.matched < 2 or not match.expanded:
+        return False
+    # Require either substantial passage coverage, a verbatim compound name,
+    # or clear separation from the nearest competing result. Never infer a
+    # large gap from a one-item page, or compare with the average tail.
+    if match.supported and scores[0] >= 0.55:
+        return True
+    if lexical_rank <= 2 and match.coverage >= 0.4 and _COMPOUND.search(query):
+        return True
+    if len(scores) < 2:
+        return False
+    margin = scores[0] - max(scores[1:])
+    signals["nearest_margin"] = round(margin, 4)
+    return bool(
+        lexical_rank <= 2
+        and scores[0] >= 0.55
+        and margin >= 0.03
+        and match.coverage >= 0.25
+    )

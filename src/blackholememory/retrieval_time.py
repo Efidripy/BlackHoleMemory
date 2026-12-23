@@ -1,0 +1,523 @@
+"""Read-only temporal intent and ranking inside an already authorized candidate pool.
+
+Language is a ranking hint, never permission to widen scope or bypass as_of.
+Only explicit observation dates, validity bounds and quoted dates or versions
+can attest to a time. Editing a record never dates the event it describes.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Any, Mapping
+
+from .retrieval_evidence import _tokens, strip_questions
+from .temporal_contract import temporal_timestamp
+
+_DATE = re.compile(r"(?<![\w.])(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})(?!\w|\.\d)")
+_MONTHS = (
+    "января january",
+    "февраля february",
+    "марта march",
+    "апреля april",
+    "мая may",
+    "июня june",
+    "июля july",
+    "августа august",
+    "сентября september",
+    "октября october",
+    "ноября november",
+    "декабря december",
+)
+_MONTH_NUMBERS = {
+    name: i for i, words in enumerate(_MONTHS, 1) for name in words.split()
+}
+_MONTH = "|".join(_MONTH_NUMBERS)
+_NAMED_DAY = re.compile(
+    rf"\b(?:(?P<day>\d{{1,2}}) (?P<month>{_MONTH})|(?P<month_us>{_MONTH}) (?P<day_us>\d{{1,2}}),?) (?P<year>\d{{4}})\b"
+)
+
+
+def _normalize_day(match: re.Match) -> str:
+    month = _MONTH_NUMBERS[match["month"] or match["month_us"]]
+    day = int(match["day"] or match["day_us"])
+    return f"{match['year']}-{month:02d}-{day:02d}"
+
+
+_VERSION = re.compile(
+    r"(?<![\w.])(?:(?:верси[ияюей]+|релиз[аеу]?|version|release)\s+|v(?=\d)|(?=\d+\.\d+\.\d+))"
+    r"v?(\d{1,5}\.\d{1,5}(?:\.\d{1,5})?(?:-[a-z]+\d*)?)(?![\w-]|\.\d)",
+    re.I,
+)
+_CURRENT = re.compile(
+    r"\b(?:сейчас|теперь|сегодня|актуальн\w*|текущ\w*|стало|на данный момент|now|currently|current|latest|today)\b"
+)
+_PAST = re.compile(
+    r"\b(?:раньше|ранее|прежн\w*|предыдущ\w*|изначально|до перехода|в прошлом|как было|что было|what was|previously|previous|formerly|originally|used to|in the past|before)\b"
+)
+_CHANGE = re.compile(
+    r"\b(?:изменил\w*|изменен\w*|поменял\w*|заменил\w*|перешл\w*|перенес\w*|мигрирова\w*|отказал\w*|менял\w*|changed|switched|migrated|replaced|moved|changes?)\b"
+)
+_WHY = re.compile(r"\b(?:почему|зачем|по какой причине|причин\w*|why|reason)\b")
+_CAUSE = re.compile(
+    r"\b(?:из-за|потому что|так как|причина|чтобы|ради|because|due to|reason|in order to)\b"
+)
+_COMPARE = re.compile(
+    r"\b(?:сравн\w*|отлич\w*|разниц\w*|было и стало|как было.+как стало|compare|versus|vs|difference|before and after)\b"
+)
+_ASOF = re.compile(r"\b(?:по состоянию на|на дату|на момент|as of|as at)\b")
+_BOUND = re.compile(r"\b(?:был[аои]?|were|was)\b")
+_SKIP = set(
+    "какой какая какие что как когда почему зачем на для был было были была стал стала стали действовал действует использовали работал через данные версия версии версию версий релиз релиза новый старый последняя нового год года году нововведения new introduced this has did does do had are state data was were which version release used use at as for is on the and changed after from".split()
+)
+_INTENTS = {
+    "current",
+    "past",
+    "transition",
+    "reason",
+    "version",
+    "date",
+    "as_of",
+    "comparison",
+}
+_BASES = {
+    "observed_at",
+    "valid_from",
+    "valid_to",
+    "date_mention",
+    "version_mention",
+    "explanation",
+    "historical_statement",
+    "transition",
+}
+_MAX_HEAD = 200
+_CASE_ENDING = re.compile(
+    r"(?<=[а-я]{5})(?:ами|ями|ому|ему|ого|его|ах|ях|ов|ев|ей|ом|ем|ой|ая|ия|ию|ие|а|у|е|ы|и|я)$"
+)
+
+
+def _topic_overlap(topics: frozenset[str], text: str) -> int:
+    """A case ending must not hide an otherwise exact date or release."""
+    if not topics:
+        return 0
+    terms = _tokens(text)
+    missing = topics - terms
+    if not missing:
+        return len(topics)
+    stems = {_CASE_ENDING.sub("", t) for t in terms if t.isalpha() and not t.isascii()}
+    return (
+        len(topics)
+        - len(missing)
+        + sum(
+            _CASE_ENDING.sub("", t) in stems
+            for t in missing
+            if t.isalpha() and not t.isascii()
+        )
+    )
+
+
+@dataclass(frozen=True)
+class TimeIntent:
+    intent: str
+    dates: tuple[date, ...]
+    versions: tuple[str, ...]
+    topics: frozenset[str]
+    comparison: bool
+    why: bool
+    as_of: bool
+
+
+def _dates(text: str) -> tuple[date, ...]:
+    found = {}
+    for value in _DATE.findall(text):
+        try:
+            if "-" in value:
+                parsed = date.fromisoformat(value)
+            else:
+                day, month, year = map(int, value.split("."))
+                parsed = date(year, month, day)
+            found[parsed] = None
+        except ValueError:
+            continue
+    return tuple(found)
+
+
+def _versions(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(_VERSION.findall(_DATE.sub(" ", text))))
+
+
+def parse_time(query: str) -> TimeIntent | None:
+    if not query or len(query) > 1024:
+        return None
+    text = _NAMED_DAY.sub(_normalize_day, query.casefold().replace("ё", "е"))
+    dates, versions = _dates(text), _versions(text)
+    past, current = bool(_PAST.search(text)), bool(_CURRENT.search(text))
+    change = bool(_CHANGE.search(text))
+    why = bool(_WHY.search(text) and change)
+    comparison = bool(
+        (past and current)
+        or _COMPARE.search(text)
+        or len(versions) > 1
+        or len(dates) > 1
+    )
+    as_of = bool(dates and _ASOF.search(text))
+    if not (dates or versions or current or past or change):
+        return None
+    if len(versions) + len(dates) > 4:
+        return None
+    intent = (
+        "comparison"
+        if comparison
+        else "as_of"
+        if as_of
+        else "reason"
+        if why
+        else "version"
+        if versions
+        else "date"
+        if dates
+        else "current"
+        if current
+        else "past"
+        if past
+        else "transition"
+    )
+    stripped = _VERSION.sub(" ", _DATE.sub(" ", text))
+    for pattern in (_CURRENT, _PAST, _WHY, _CHANGE, _COMPARE, _ASOF, _BOUND):
+        stripped = pattern.sub(" ", stripped)
+    topics = frozenset(t for t in _tokens(stripped) if t not in _SKIP and len(t) >= 3)
+    return TimeIntent(intent, dates, versions, topics, comparison, why, as_of)
+
+
+def compact_time_evidence(metadata: Mapping[str, Any]) -> dict | None:
+    raw = metadata.get("time_evidence")
+    if not isinstance(raw, Mapping):
+        return None
+    intent, basis = raw.get("intent"), raw.get("basis")
+    if (
+        not isinstance(intent, str)
+        or not isinstance(basis, str)
+        or intent not in _INTENTS
+        or basis not in _BASES
+    ):
+        return None
+    result = {"intent": intent, "basis": basis}
+    if raw.get("at") is not None:
+        try:
+            stamp = temporal_timestamp(raw["at"])
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if stamp is None:
+            return None
+        result["at"] = stamp.isoformat()
+    return result
+
+
+@dataclass(frozen=True)
+class _Match:
+    position: int
+    basis: str
+    stamp: datetime | None
+    markers: frozenset
+    cause: bool
+    transition: bool
+    both_states: bool
+    overlap: int
+    project: str
+
+
+def _match(
+    intent: TimeIntent, record: dict, index: int, hydrated: bool, now: datetime
+) -> _Match | None:
+    meta = record.get("metadata") or {}
+
+    def field(name):
+        return meta.get(name) if hydrated else record.get(name) or meta.get(name)
+
+    if any(
+        str(layer.get("lifecycle") or "active")
+        in {"draft", "archived", "deleted", "tombstoned", "deprecated"}
+        or layer.get("archived_at")
+        for layer in ((meta,) if hydrated else (record, meta))
+    ):
+        return None
+    content = str(record.get("content") or record.get("memory") or "")
+    if len(content) > 16384:
+        content = content[:16384]
+        content = content[: max(0, content.rfind(" "), content.rfind("\n"))]
+    content = strip_questions(content)
+    title = meta.get("raw_title") or (None if hydrated else record.get("title")) or ""
+    text = (str(title)[:400] + " " + content).casefold().replace("ё", "е")
+    overlap = _topic_overlap(intent.topics, text)
+    if intent.topics and not overlap:
+        return None
+    try:
+        start = temporal_timestamp(field("valid_from"))
+        end = temporal_timestamp(field("valid_to"))
+        observed = (
+            temporal_timestamp(field("observed_at"))
+            if field("observed_at_source") in ("explicit", "imported")
+            else None
+        )
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if (
+        (start and end and start >= end)
+        or (observed and observed > now)
+        or (start and start > now)
+    ):
+        return None
+    stamp = start or observed
+    basis = "valid_from" if start else "observed_at"
+    dates = set(_dates(_NAMED_DAY.sub(_normalize_day, text))) if intent.dates else set()
+    tokens = set(_versions(text)) if intent.versions else set()
+    markers = set(intent.versions) & tokens
+    for target in intent.dates:
+        if intent.as_of:
+            # A date without a time means end of that UTC day.
+            if (
+                not observed
+                or observed.date() > target
+                or (start and start.date() > target)
+                or (end and end.date() <= target)
+            ):
+                continue
+            markers.add(target)
+        elif (
+            target in dates
+            or (stamp and stamp.date() == target)
+            or (observed and observed.date() == target)
+        ):
+            markers.add(target)
+            if target in dates:
+                basis, stamp = "date_mention", None
+            elif observed and observed.date() == target:
+                basis, stamp = "observed_at", observed
+    if intent.dates or intent.versions:
+        if not markers:
+            return None
+        if markers & tokens and not markers & set(intent.dates):
+            basis, stamp = "version_mention", None
+    past = bool(_PAST.search(text))
+    both_states = bool((past or _BOUND.search(text)) and _CURRENT.search(text))
+    transition = bool(_CHANGE.search(text) or both_states)
+    cause = bool(transition and _CAUSE.search(text))
+    if intent.intent == "current":
+        if (
+            not stamp
+            or stamp > now
+            or (end and end <= now)
+            or (past and not both_states)
+        ):
+            return None
+    elif intent.intent == "past" and end and end <= now:
+        basis, stamp = "valid_to", end
+    elif intent.intent == "past" and past:
+        basis = "historical_statement"
+    elif (
+        intent.intent in {"reason", "transition", "comparison"}
+        and transition
+        and not markers
+    ):
+        basis = "explanation" if cause else "transition"
+    elif not stamp and not markers:
+        return None
+    return _Match(
+        index,
+        basis,
+        stamp,
+        frozenset(markers),
+        cause,
+        transition,
+        both_states,
+        overlap,
+        str(field("project") or ""),
+    )
+
+
+def _choose(intent: TimeIntent, matches: list[_Match]) -> list[_Match]:
+    if not matches:
+        return []
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+
+    def score(m):
+        return (
+            len(m.markers),
+            intent.why and m.cause,
+            m.overlap,
+            m.stamp or floor,
+            -m.position,
+        )
+
+    required = set(intent.dates) | set(intent.versions)
+    if required:
+        # Never construct an answer from partial markers across different projects.
+        for seed in sorted(matches, key=score, reverse=True):
+            group = [m for m in matches if m.project == seed.project]
+            if not required <= set().union(*(m.markers for m in group)):
+                continue
+            chosen = [seed]
+            missing = required - seed.markers
+            while missing:
+                best = max(group, key=lambda m: (len(m.markers & missing), score(m)))
+                chosen.append(best)
+                missing -= best.markers
+            # For two independently attested sources keep the requested order.
+            order = (*intent.dates, *intent.versions)
+            return sorted(
+                chosen, key=lambda m: min(order.index(marker) for marker in m.markers)
+            )
+        return []
+    if intent.intent == "current":
+        return [max(matches, key=score)]
+    if intent.intent == "past":
+        explicit = [
+            m for m in matches if m.basis in {"valid_to", "historical_statement"}
+        ]
+        if explicit:
+            return [max(explicit, key=score)]
+    if intent.intent in {"reason", "transition", "comparison"}:
+        explanatory = [
+            m for m in matches if (m.both_states if intent.comparison else m.transition)
+        ]
+        if explanatory:
+            return [max(explanatory, key=score)]
+    # For implicit past and comparisons require distinct events in the same project.
+    for latest in sorted(matches, key=score, reverse=True):
+        if not latest.stamp:
+            continue
+        earlier = [
+            m
+            for m in matches
+            if m.project == latest.project
+            and m.stamp
+            and m.stamp < latest.stamp
+            and m.overlap >= latest.overlap
+        ]
+        if earlier:
+            previous = max(earlier, key=score)
+            return [previous] if intent.intent == "past" else [previous, latest]
+    return []
+
+
+def rank_temporal(
+    query: str,
+    records: list[dict],
+    *,
+    hydrated: bool = False,
+    now: datetime | None = None,
+) -> list[dict]:
+    """Promote time evidence before pagination. Keep order of other candidates intact."""
+    intent = parse_time(query)
+    if not intent or not records:
+        return records
+    now = now or datetime.now(timezone.utc)
+    matches = [
+        m
+        for idx, r in enumerate(records[:_MAX_HEAD])
+        if (m := _match(intent, r, idx, hydrated, now))
+    ]
+    selected = _choose(intent, matches)
+    if not selected:
+        return records
+    head = []
+    positions = {m.position for m in selected}
+    for match in selected:
+        item = records[match.position]
+        info = {"intent": intent.intent, "basis": match.basis}
+        if match.stamp is not None:
+            info["at"] = match.stamp.isoformat()
+        head.append(
+            {
+                **item,
+                "metadata": {**(item.get("metadata") or {}), "time_evidence": info},
+            }
+        )
+    return head + [row for idx, row in enumerate(records) if idx not in positions]
+
+
+def time_query(request: Any) -> str:
+    """Explicit temporal filters take precedence over natural-language ordering."""
+    if any(
+        getattr(request, k, None)
+        for k in ("as_of", "valid_from", "valid_to", "include_temporal_unknown")
+    ):
+        return ""
+    return request.query
+
+
+def assess_time(request: Any, memories: list[dict], *, thresholds=None) -> dict:
+    """Ordinary confidence can be reduced by missing evidence, never manufactured by a date."""
+    from .retrieval_confidence import assess_answerability
+
+    base = assess_answerability(request.query, memories, thresholds=thresholds)
+    intent = parse_time(time_query(request))
+    if not intent or not memories:
+        return base
+    if base["reason"] in {"revision_not_found", "unreadable_query"}:
+        return base
+    now = datetime.now(timezone.utc)
+    matches = [
+        m
+        for i, row in enumerate(memories[:_MAX_HEAD])
+        if (m := _match(intent, row, i, False, now))
+    ]
+    selected = _choose(intent, matches)
+    signals = {
+        **base["signals"],
+        "time_intent": intent.intent,
+        "time_evidence": bool(selected),
+    }
+    if (
+        not selected
+        and intent.intent == "past"
+        and (compact_time_evidence(memories[0].get("metadata") or {}) or {}).get(
+            "intent"
+        )
+        == "past"
+    ):
+        # The second, current record may be just outside a one-item page.
+        selected = [m for m in matches if m.position == 0]
+        signals["time_evidence"] = bool(selected)
+    if not selected and (
+        intent.dates or intent.versions or intent.comparison or intent.intent == "past"
+    ):
+        reason = (
+            "incomplete_comparison"
+            if intent.comparison
+            else "version_not_found"
+            if intent.versions
+            else "date_not_found"
+            if intent.dates
+            else "history_not_found"
+        )
+        return {"status": "none", "reason": reason, "signals": signals}
+    if (
+        base["status"] == "none"
+        and base["reason"] == "low_query_coverage"
+        and selected
+        and selected[0].position == 0
+        and intent.topics
+        and selected[0].overlap == len(intent.topics)
+        and len(intent.topics) >= 2
+        and (intent.dates or intent.versions)
+        and not signals.get("open_temporal_conflict")
+        and not signals.get("possible_conflict")
+        and not (memories[0].get("metadata") or {}).get("no_direct_answer")
+        and not any(any(c.isdigit() for c in topic) for topic in intent.topics)
+    ):
+        return {"status": "weak", "reason": "dated_topic_match", "signals": signals}
+    if base["status"] == "confident" and (
+        not selected
+        or selected[0].position != 0
+        or intent.comparison
+        or not intent.topics
+        or (intent.why and not selected[0].cause)
+    ):
+        return {
+            "status": "weak",
+            "reason": "insufficient_time_evidence",
+            "signals": signals,
+        }
+    return {**base, "signals": signals}

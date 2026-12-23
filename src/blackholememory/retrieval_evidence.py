@@ -80,7 +80,7 @@ def _informative_tokens(
     return kept or query_tokens
 
 
-_QUESTIONS_MARKER_RE = re.compile(r"(?m)^[ \t]*Вопросы:")
+_QUESTIONS_MARKER_RE = re.compile(r"(?im)^[ \t]*(?:Вопросы|Questions):")
 
 
 def strip_questions(text: str) -> str:

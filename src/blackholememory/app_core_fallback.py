@@ -22,6 +22,7 @@ from .config import settings
 from .retrieval_authority import current_metadata, with_conflicts
 from .retrieval_budget import rerank_in_budget
 from .retrieval_evidence import prioritize_revision
+from .retrieval_time import rank_temporal
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache, embedding_cache_key, embed_query_with_cache
 from .mem0_adapter import get_project_mem0_memory, storage_runtime_state
@@ -1011,13 +1012,14 @@ async def federated_search(
         trace_contours.append(exact_contour)
     if alias_contour is not None:
         trace_contours.append(alias_contour)
-    page = ranked_hits[page_offset : page_offset + page_limit]
-    for hit in page:
+    for hit in ranked_hits:
         title = titles.get(hit["metadata"]["source_id"])
         if title:
             hit["title"] = hit["metadata"]["raw_title"] = title
+    if not temporal_filter_requested:
+        ranked_hits = rank_temporal(query, ranked_hits, hydrated=True)
     return FederatedSearchOutcome(
-        hits=page,
+        hits=ranked_hits[page_offset : page_offset + page_limit],
         total=total,
         contour_trace=_federated_contour_trace(
             started=started,

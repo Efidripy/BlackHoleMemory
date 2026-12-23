@@ -7,6 +7,7 @@ from typing import Any, Mapping
 
 from .retrieval_evidence import TOKEN_RE as _TOKEN_RE, strip_questions as _strip_questions
 from .retrieval_routing import classify_query
+from .retrieval_time import compact_time_evidence
 
 _MAX_TOKEN_OCCURRENCES = 40
 
@@ -84,10 +85,11 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
         for timestamp in ("updated_at", "observed_at"):
             if item.get(timestamp) is not None or metadata.get(timestamp) is not None:
                 projected[timestamp] = item.get(timestamp, metadata.get(timestamp))
-        if metadata.get("open_temporal_conflict"):
-            projected["open_temporal_conflict"] = True
-        if metadata.get("possible_conflict"):
-            projected["possible_conflict"] = True
+        for flag in ("open_temporal_conflict", "possible_conflict"):
+            if metadata.get(flag):
+                projected[flag] = True
+        if evidence := compact_time_evidence(metadata):
+            projected["time_evidence"] = evidence
         group = metadata.get("consolidation")
         if (isinstance(group, Mapping) and group.get("reason") == "same_current_content"
                 and isinstance(group.get("member_count"), int) and isinstance(group.get("member_ids"), list)):
@@ -100,8 +102,7 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
     compact["memories"] = memories
     retrieval = response.get("retrieval") if isinstance(response.get("retrieval"), Mapping) else {}
     compact["retrieval"] = {key: retrieval[key] for key in ("mode", "local_collection", "global_collection", "duration_ms", "returned_by_route") if key in retrieval}
-    compact["side_effects"] = response.get("side_effects", {})
-    compact["detail"] = "compact"
+    compact.update(side_effects=response.get("side_effects", {}), detail="compact")
     return compact
 
 

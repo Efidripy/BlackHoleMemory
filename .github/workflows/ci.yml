@@ -62,6 +62,14 @@ jobs:
             --ignore PYSEC-2026-4405 \
             --ignore PYSEC-2026-4406
 
+      - name: Retrieval quality regression
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run python -m blackholememory.retrieval_history --offline \
+            --history-dir "$RUNNER_TEMP/bhm-retrieval-history" --revision "${{ github.sha }}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Run tests
         run: >-
           uv run pytest -q
@@ -111,6 +119,10 @@ jobs:
       - name: Focused boundary regression gates
         run: >-
           uv run pytest -q
+          tests/unit/test_retrieval_history.py
+          tests/unit/test_retrieval_corroboration.py
+          tests/unit/test_retrieval_language.py
+          tests/unit/test_retrieval_time.py
           tests/unit/test_auth_admin_parity.py
           tests/unit/test_search_project_parity.py
           tests/unit/test_rest_mcp_parity.py
@@ -131,11 +143,19 @@ jobs:
           --expected-sha "${{ github.sha }}"
           --output ci-receipt.json
 
+      - name: Stage aggregate retrieval receipt
+        shell: bash
+        run: |
+          mkdir retrieval-history
+          cp "$RUNNER_TEMP"/bhm-retrieval-history/*.json retrieval-history/
+
       - name: Upload revision-bound CI receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bhm-ci-receipt-${{ github.sha }}
-          path: ci-receipt.json
+          path: |
+            ci-receipt.json
+            retrieval-history/*.json
           if-no-files-found: error
 
       - name: Diff and secret hygiene

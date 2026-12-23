@@ -12,15 +12,12 @@ from . import app_runtime as rt
 from .app_runtime import _env_float
 from .config import settings
 from .embedding_reuse import search_with_precomputed_embedding
-from .mem0_adapter import decay_lambda_for_payload
-from .mem0_adapter import ensure_decay_metadata
+from .mem0_adapter import decay_lambda_for_payload, ensure_decay_metadata
 from .mem0_adapter import get_global_core_memory, get_project_mem0_memory
 from .mem0_adapter import get_qdrant_client, qdrant_models
-from .mem0_adapter import global_collection_name
-from .mem0_adapter import lexical_score
-from .mem0_adapter import local_collection_name
-from .mem0_adapter import memory_decay_score
+from .mem0_adapter import global_collection_name, local_collection_name, lexical_score, memory_decay_score
 from .retrieval_fusion import weighted_rank_fusion
+from .retrieval_language import language_bonus
 from .retrieval_diversity import mmr_select
 from .retrieval_rank_tuning import (
     howto_type_boost_enabled,
@@ -389,6 +386,8 @@ def _rank_hybrid_vector_hits(query: str, hits: list[dict], *, k: int = 60) -> li
     else:
         hit_bonuses = {}
         lexical_scores = {key: lexical_score(query, _hybrid_hit_text(hit)) for _, key, hit in indexed_hits}
+    for _, key, hit in indexed_hits:
+        lexical_scores[key] += language_bonus(query, _search_hit_content(hit))
     lexical_order = sorted(
         indexed_hits,
         key=lambda entry: (

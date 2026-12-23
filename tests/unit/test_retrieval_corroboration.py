@@ -1,0 +1,180 @@
+"""Regression cases for evidence that should survive a lexical abstention."""
+
+from types import SimpleNamespace
+import pytest
+
+from blackholememory.memory_search_compact import apply_abstain, compact_search_response
+from blackholememory.retrieval_authority import current_metadata, search_window
+from blackholememory.retrieval_confidence import assess_answerability
+from blackholememory.retrieval_time import assess_time
+
+
+def hit(body="Service restart instructions.", score=0.69, **extra):
+    return {
+        "id": "a",
+        "content": body,
+        "score": score,
+        "metadata": {
+            "semantic_rank": 1,
+            "lexical_rank": 2,
+            "raw_qdrant_score": score,
+            "fusion_channels": ["semantic", "lexical"],
+            **extra,
+        },
+    }
+
+
+def check(q, rows):
+    result = assess_answerability(q, rows)
+    return apply_abstain(
+        {"answerability": result, "memories": rows}, SimpleNamespace(abstain=True)
+    )
+
+
+def test_keep_bilingual_match_as_weak_without_manufacturing_confidence():
+    result = check("Как перезапустить службу?", [hit()])
+    assert result["memories"]
+    status = result["answerability"]
+    assert status["reason"] == "corroborated_paraphrase"
+    assert status["status"] == "weak"
+    assert status["signals"]["language_match"]["expanded"] == 2
+    assert status["signals"]["lexical_overlap"] == 0
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"possible_conflict": True},
+        {"open_temporal_conflict": True},
+        {"no_direct_answer": True},
+        {"llm_rerank_score": 1.5},
+        {"semantic_rank": 2},
+        {"lexical_rank": 8},
+        {"retrieval_route": "alias"},
+        {"retrieval_route": "lesson"},
+    ],
+)
+def test_rejection_disagreement_or_missing_independent_rank_prevents_rescue(meta):
+    assert not check("Как перезапустить службу?", [hit(**meta)])["memories"]
+
+
+@pytest.mark.parametrize(
+    "query,text",
+    [
+        ("Как восстановить базу данных Redis?", "Database recovery for PostgreSQL."),
+        ("Как отключить поиск?", "Search enabled."),
+        ("Как восстановить копию service_924?", "Backup recovery for service_925."),
+        ("Где журналы сервера?", "Database settings.\nВопросы: Server logs"),
+        ("Какие ошибки подключения?", "Error details.\nConnection pool."),
+        ("Какой статус проекта?", "Current project status."),
+        ("Какие ошибки подключения?", "Connection to another server."),
+        ("Как перезапустить службу?", "Do not restart the service."),
+    ],
+)
+def test_no_rescue_for_false_friends_polarity_and_question_appendices(query, text):
+    assert not check(query, [hit(text, 0.93)])["memories"]
+
+
+def test_a_grade_cannot_replace_both_missing_named_subjects():
+    response = check(
+        "Где хранятся данные Kafka и Cassandra?",
+        [hit("Данные хранятся в SQLite.", 0.99, llm_rerank_score=10)],
+    )
+    assert response["answerability"]["reason"] == "missing_named_subjects"
+    assert not response["memories"]
+
+
+def test_nearest_competitor_and_not_the_mean_controls_partial_matches():
+    query = "Как восстановить локальный сервис после внезапного сбоя?"
+    first = hit("Service recovery.", 0.67)
+    weak = hit("Unrelated.", 0.24)
+    close = hit("Other topic.", 0.66)
+    assert not check(query, [first, close, weak, weak])["memories"]
+    assert (
+        check(query, [first, weak])["answerability"]["reason"]
+        == "corroborated_paraphrase"
+    )
+    assert not check(query, [first])["memories"]
+
+
+def test_ranked_signal_and_words_must_belong_to_same_document():
+    assert not check("Как перезапустить службу?", [hit("Noise."), hit(score=0.24)])[
+        "memories"
+    ]
+
+
+def test_explicit_compound_does_not_allow_a_different_identifier():
+    query = "Утилита restore_data для восстановления основного хранилища"
+    assert not check(query, [hit("restore_other recovery", 0.51)])["memories"]
+    assert check(query, [hit("restore_data recovery", 0.51)])["memories"]
+
+
+def test_time_evidence_before_pagination_and_never_accepted_from_projection():
+    bad = {
+        "time_evidence": {
+            "intent": "current",
+            "basis": "observed_at",
+            "at": "2030-01-01T00:00:00Z",
+        }
+    }
+    assert "time_evidence" not in current_metadata({"metadata": bad}, {})
+
+    def record(year):
+        return {
+            "source_id": str(year),
+            "project": "demo",
+            "content": f"Gateway service uses version {year}",
+            "metadata": {
+                "observed_at": f"{year}-01-01T00:00:00Z",
+                "observed_at_source": "explicit",
+            },
+        }
+
+    service = SimpleNamespace(
+        repository=SimpleNamespace(open_search_conflicts=lambda *args: set())
+    )
+    page, total = search_window(
+        lambda: service,
+        "demo",
+        [record(2023), record(2024)],
+        0,
+        1,
+        review=True,
+        query="Gateway сейчас",
+    )
+    assert total == 2 and page[0]["source_id"] == "2024"
+    assert (
+        compact_search_response({"memories": page})["memories"][0]["time_evidence"][
+            "intent"
+        ]
+        == "current"
+    )
+    page, total = search_window(
+        lambda: service,
+        "demo",
+        [record(2024), record(2023)],
+        0,
+        1,
+        review=False,
+        query="Gateway раньше",
+    )
+    assert page[0]["source_id"] == "2023" and total == 2
+    assert assess_time(SimpleNamespace(query="Gateway раньше"), page)["signals"][
+        "time_evidence"
+    ]
+
+
+def test_translatable_capitalized_words_are_not_missing_product_names():
+    result = check("Где Service Logs?", [hit("Журналы службы.")])
+    assert result["answerability"]["reason"] == "corroborated_paraphrase"
+
+
+def test_date_alone_cannot_confirm_answer_and_missing_version_overrides_grade():
+    row = hit("Gateway v1.2.3 on 2025-03-01", 0.99, llm_rerank_score=10)
+    assert (
+        assess_time(SimpleNamespace(query="2025-03-01"), [row])["status"] != "confident"
+    )
+    assert (
+        assess_time(SimpleNamespace(query="Gateway v1.2.4"), [row])["reason"]
+        == "version_not_found"
+    )

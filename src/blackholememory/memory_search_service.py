@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable
 
 from .retrieval_query_plan import build_retrieval_query_plan
 from .retrieval_scope import resolve_history_scope
-from .retrieval_confidence import assess_answerability
+from .retrieval_time import assess_time
 from .memory_search_compact import apply_abstain, finalize_search_response
 from .memory_search_multiproject import execute_multiproject_search
 from .retrieval_rank_tuning import search_include_global_enabled
@@ -107,7 +107,7 @@ class MemorySearchService:
                 }
             )
             response.setdefault("side_effects", read_only_side_effects())
-            response["answerability"] = assess_answerability(request.query, response.get("memories") or [])
+            response["answerability"] = assess_time(request, response.get("memories") or [])
             return finalize_search_response(apply_abstain(response, request), request)
 
         if getattr(request, "projects", None):
@@ -167,7 +167,7 @@ class MemorySearchService:
             if total == 0:
                 response = await self._dependencies.advanced_search(request)
                 response.setdefault("side_effects", read_only_side_effects())
-                response["answerability"] = assess_answerability(request.query, response.get("memories") or [])
+                response["answerability"] = assess_time(request, response.get("memories") or [])
                 response["retrieval"] = {
                     "mode": "federated-empty-live-fallback",
                     "local_collection": self._dependencies.local_collection_name(project_name),
@@ -218,7 +218,7 @@ class MemorySearchService:
                     "query_plan": query_plan,
                 },
                 "side_effects": read_only_side_effects(),
-                "answerability": assess_answerability(request.query, memories),
+                "answerability": assess_time(request, memories),
             }
             response = apply_abstain(response, request)
             self._add_default_project_hint(response, request, project_name)
@@ -258,7 +258,7 @@ class MemorySearchService:
                 "global_collection": self._dependencies.global_collection_name(),
             }
             response.setdefault("side_effects", read_only_side_effects())
-            response.setdefault("answerability", assess_answerability(request.query, response.get("memories") or []))
+            response.setdefault("answerability", assess_time(request, response.get("memories") or []))
             response = apply_abstain(response, request)
             self._add_default_project_hint(response, request, project_name)
             return finalize_search_response(response, request)

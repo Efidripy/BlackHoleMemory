@@ -152,7 +152,8 @@ def _fallback_grace_memories_response(
     items = prioritize_revision(query, _fallback_rank_records(query, items))
     window, total = search_window(
         rt._memory_service, rt._canonical_project(project) if project else None, items, offset, limit,
-        query=query, review=bool(query) and not (include_historical or include_archived
+        query="" if any((as_of, valid_from, valid_to, include_temporal_unknown)) else query,
+        review=bool(query) and not (include_historical or include_archived
                 or as_of or valid_from or valid_to or include_temporal_unknown),
     )
     return {

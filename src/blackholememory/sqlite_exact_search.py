@@ -12,6 +12,7 @@ from .memory_search_compact import finalize_search_response
 from .memory_search_service import read_only_side_effects
 from .retrieval_authority import search_filters, with_conflicts
 from .retrieval_scope import resolve_history_scope
+from .retrieval_time import parse_time
 from .retrieval_confidence import assess_answerability
 from .retrieval_evidence import _record_tokens, _revisions, _tokens, readable_query
 
@@ -70,7 +71,7 @@ def revision_terms(request: Any) -> tuple[str, set[str]] | None:
         return None
     terms = _tokens(request.query)
     revisions = _revisions(terms)
-    if len(revisions) != 1 or len(terms) < 2:
+    if len(revisions) != 1 or len(terms) < 2 or parse_time(request.query) is not None:
         return None
     return next(iter(revisions)), terms
 

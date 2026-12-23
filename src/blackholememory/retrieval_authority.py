@@ -6,6 +6,7 @@ import sqlite3
 from typing import Any
 
 from .knowledge_review import review_knowledge, search_view
+from .retrieval_time import rank_temporal
 
 
 def open_conflicts(
@@ -37,21 +38,23 @@ def with_conflicts(service: Any, project: str, records: list[dict]) -> list[dict
     lookup = getattr(
         getattr(service, "repository", None), "open_search_conflicts", None
     )
-    if not records or lookup is None:
+    if not records:
         return records
     ids = [str(record.get("source_id") or record.get("id") or "") for record in records]
-    conflicts = lookup(project, ids)
+    conflicts = lookup(project, ids) if lookup is not None else set()
     result = []
     for record, identity in zip(records, ids, strict=True):
         metadata = dict(record.get("metadata") or {})
         for key in (
-            "open_temporal_conflict",
             "possible_conflict",
             "consolidation",
             "no_direct_answer",
             "reviewed_relevance",
+            "time_evidence",
         ):
             metadata.pop(key, None)
+        if lookup is not None:
+            metadata.pop("open_temporal_conflict", None)
         if identity in conflicts:
             metadata["open_temporal_conflict"] = True
         result.append({**record, "metadata": metadata})
@@ -66,6 +69,7 @@ def current_metadata(hit: dict, record: dict) -> dict:
         "consolidation",
         "no_direct_answer",
         "reviewed_relevance",
+        "time_evidence",
     ):
         metadata.pop(key, None)
     canonical = record.get("metadata") or {}
@@ -137,7 +141,18 @@ def search_window(
             current = promote(
                 current, project, lookup(settings.runtime_dir, project, query)
             )
-        return current[start:end], len(current)
+        return rank_temporal(query, current)[start:end], len(current)
+    # Apply temporal ordering before pagination and keep provenance after the
+    # authority pass strips any untrusted stored markers.
+    if query:
+        head = with_conflicts(service_factory(), project, records[:200])
+        ordered = rank_temporal(query, head)
+        page = ordered[start:end]
+        if end > len(head):
+            tail = records[max(start, len(head)) : end]
+            if tail:
+                page.extend(with_conflicts(service_factory(), project, tail))
+        return page, len(records)
     window = records[start:end]
     return (with_conflicts(service_factory(), project, window) if window else []), len(
         records
