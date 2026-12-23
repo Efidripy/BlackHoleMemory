@@ -287,9 +287,15 @@ function Start-ProjectionSidecar {
     # not invoke its PowerShell host synchronously: on Windows its worker can
     # inherit the bootstrap stdout pipe and keep the API start transaction
     # alive until the GUI's deadline, which then kills an otherwise-ready API.
+    $sidecarLogRoot = Join-Path $repoRoot '.runtime\bootstrap'
+    $sidecarStdout = Join-Path $sidecarLogRoot 'projection-sidecar.launcher.stdout.log'
+    $sidecarStderr = Join-Path $sidecarLogRoot 'projection-sidecar.launcher.stderr.log'
+    New-Item -ItemType Directory -Force -Path $sidecarLogRoot | Out-Null
     Start-Process -FilePath 'powershell.exe' `
       -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sidecarScript, '-Action', 'Start', '-NoWait') `
-      -WorkingDirectory $repoRoot -WindowStyle Hidden | Out-Null
+      -WorkingDirectory $repoRoot -WindowStyle Hidden `
+      -RedirectStandardOutput $sidecarStdout `
+      -RedirectStandardError $sidecarStderr | Out-Null
   } catch {
     Write-Warning "Projection sidecar start failed; BHM core remains authoritative: $($_.Exception.Message)"
   }
