@@ -6,7 +6,11 @@ import re
 from typing import Any, Mapping
 
 from .retrieval_evidence import strip_questions
-from .retrieval_language import compare_language, is_language_term
+from .retrieval_language import (
+    compare_language,
+    is_language_term,
+    missing_setup_context,
+)
 
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
@@ -21,19 +25,57 @@ def _text(item: Mapping[str, Any]) -> str:
 
 
 def missing_subjects(query: str, memories: list[dict]) -> bool:
-    """A model grade cannot support two absent named products in a mixed-language question."""
+    """A model grade cannot supply missing subjects or resource setup instructions."""
     if len(query) > 512 or not re.search("[а-яА-ЯёЁ]", query):
         return False
     names = {
         name.casefold() for name in _NAME.findall(query) if not is_language_term(name)
     } - _GENERIC
-    if len(names) < 2:
+    if len(names) == 1:
+        return missing_setup_context(
+            query, next(iter(names)), [_text(hit) for hit in memories[:3]]
+        )
+    if not names:
         return False
     for hit in memories[:3]:
         words = set(re.findall(r"[a-z]+", _text(hit).casefold()))
         if names & words:
             return False
     return True
+
+
+def preserve_consensus(hits: list[dict]) -> list[dict]:
+    """Keep one jointly supported candidate when a model displaces all of them.
+
+    Never change the winner or pull in ungraded items from the long tail.
+    The best worst rank avoids a single strong channel masking a poor second one.
+    """
+    if len(hits) <= 3:
+        return hits
+    candidates = []
+    for index, hit in enumerate(hits[:10]):
+        meta = hit.get("metadata") or {}
+        grade = meta.get("llm_rerank_score")
+        if type(grade) not in (int, float) or not 4 <= grade <= 10:
+            continue
+        ranks = (meta.get("semantic_rank"), meta.get("lexical_rank"))
+        if not all(type(rank) is int and 1 <= rank <= 8 for rank in ranks):
+            continue
+        if index < 3:
+            return hits
+        if not any(
+            meta.get(key)
+            for key in (
+                "no_direct_answer",
+                "possible_conflict",
+                "open_temporal_conflict",
+            )
+        ):
+            candidates.append((max(ranks), sum(ranks), index))
+    if not candidates:
+        return hits
+    index = min(candidates)[2]
+    return [*hits[:2], hits[index], *hits[2:index], *hits[index + 1 :]]
 
 
 def corroborated(

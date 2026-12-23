@@ -57,7 +57,7 @@ _PAST = re.compile(
     r"\b(?:раньше|ранее|прежн\w*|предыдущ\w*|изначально|до перехода|в прошлом|как было|что было|what was|previously|previous|formerly|originally|used to|in the past|before)\b"
 )
 _CHANGE = re.compile(
-    r"\b(?:изменил\w*|изменен\w*|поменял\w*|заменил\w*|перешл\w*|перенес\w*|мигрирова\w*|отказал\w*|менял\w*|changed|switched|migrated|replaced|moved|changes?)\b"
+    r"\b(?:изменил\w*|изменен[аоы]?|поменял\w*|заменил\w*|перешл\w*|перенес\w*|мигрирова\w*|отказал\w*|менял\w*|changed|switched|migrated|replaced|moved|changes?)\b"
 )
 _WHY = re.compile(r"\b(?:почему|зачем|по какой причине|причин\w*|why|reason)\b")
 _CAUSE = re.compile(

@@ -78,6 +78,7 @@ def test_intent(query, kind):
         "red 4.1",
         "Gateway v1",
         "ordinary query",
+        "Почему нельзя открыть проект с несохраненными изменениями?",
         "x" * 1025,
     ],
 )

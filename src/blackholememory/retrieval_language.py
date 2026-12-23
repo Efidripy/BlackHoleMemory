@@ -251,6 +251,23 @@ def is_language_term(word: str) -> bool:
     return term in _FORMS or term in _STOP or term in _GENERIC
 
 
+def missing_setup_context(query: str, name: str, texts: list[str]) -> bool:
+    """A roadmap mention alone cannot explain how to configure a named resource."""
+    concepts = _concepts(_words(query))
+    resources = concepts.keys() & {"cluster", "database", "server", "queue", "worker"}
+    if "configuration" not in concepts or not resources:
+        return False
+    for text in texts:
+        for part in _PART.split(_APPENDIX.split(text, maxsplit=1)[0]):
+            words = _words(part)
+            if (
+                name in words
+                and (resources | {"configuration"}) & _concepts(words).keys()
+            ):
+                return False
+    return True
+
+
 def compare_language(query: str, text: str) -> LanguageMatch:
     """Compare one bounded local passage at a time; the result never contains user text."""
     empty = LanguageMatch(0, 0, 0.0, 0, False, False)

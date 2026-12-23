@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import shutil
 import sqlite3
@@ -10,9 +11,7 @@ import tempfile
 from pathlib import Path
 import sys
 
-
-ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "src"
+SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -48,8 +47,9 @@ def _check() -> dict:
     try:
         root = Path(raw_root)
         database, backup = _fixture(root)
-        plan = build_migration_plan(database, backup)
         before = database.read_bytes()
+        plan = build_migration_plan(database, backup)
+        plan_read_only = database.read_bytes() == before
         result = apply_migration(
             database,
             backup,
@@ -58,14 +58,14 @@ def _check() -> dict:
             confirm_operator=True,
             offline_verified=True,
         )
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection:
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(memories)")}
             marker = connection.execute(
                 "SELECT value FROM memory_store_meta WHERE key = 'typed_memory_contract_version'"
             ).fetchone()
         return {
-            "plan_read_only": database.read_bytes() == before,
+            "plan_read_only": plan_read_only,
             "apply_ok": bool(result.get("ok")),
             "user_version": version,
             "typed_columns_present": {"memory_class", "event_role"}.issubset(columns),

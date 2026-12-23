@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from .resource_limits import BHM_INTERNAL_HTTP_TIMEOUT_SECONDS
+from .retrieval_corroboration import preserve_consensus
 
 _LOGGER = logging.getLogger(__name__)
 # Leave response headroom even if an operator reduces the internal HTTP limit.
@@ -73,7 +74,7 @@ async def rerank_in_budget(
             if scope.expired() or time.perf_counter() - begin > remaining:
                 record_rerank_outcome("timed_out", "deadline")
                 return hits
-            return result if run.status == "completed" else hits
+            return preserve_consensus(result) if run.status == "completed" else hits
         except TimeoutError:
             record_rerank_outcome(
                 "timed_out", "deadline" if scope.expired() else "provider_timeout"

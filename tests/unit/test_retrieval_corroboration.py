@@ -6,6 +6,7 @@ import pytest
 from blackholememory.memory_search_compact import apply_abstain, compact_search_response
 from blackholememory.retrieval_authority import current_metadata, search_window
 from blackholememory.retrieval_confidence import assess_answerability
+from blackholememory.retrieval_corroboration import preserve_consensus
 from blackholememory.retrieval_time import assess_time
 
 
@@ -82,6 +83,30 @@ def test_a_grade_cannot_replace_both_missing_named_subjects():
     )
     assert response["answerability"]["reason"] == "missing_named_subjects"
     assert not response["memories"]
+
+
+def test_roadmap_name_is_not_a_resource_setup_instruction():
+    query = "Как настроить сервер Orion?"
+    for text in ("Roadmap: Orion/IaC", "Orion. Set up another server."):
+        assert not check(query, [hit(text, 0.99, llm_rerank_score=10)])["memories"]
+    assert check(query, [hit("Настроить сервер Orion можно через панель.")])["memories"]
+
+
+def test_model_can_reorder_but_not_displace_every_two_channel_match():
+    rows = [
+        hit(semantic_rank=i, lexical_rank=15, llm_rerank_score=10) for i in range(1, 4)
+    ]
+    joint = hit(semantic_rank=3, lexical_rank=5, llm_rerank_score=4.6)
+    ranked = preserve_consensus([*rows, joint])
+    assert ranked == [*rows[:2], joint, rows[2]]
+    assert preserve_consensus(ranked) is ranked
+    for flags in (
+        {"llm_rerank_score": 0},
+        {"possible_conflict": True},
+        {"no_direct_answer": True},
+    ):
+        guarded = [*rows, hit(**{"llm_rerank_score": 7, **flags})]
+        assert preserve_consensus(guarded) is guarded
 
 
 def test_nearest_competitor_and_not_the_mean_controls_partial_matches():
