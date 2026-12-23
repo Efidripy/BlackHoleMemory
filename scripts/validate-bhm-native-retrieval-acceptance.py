@@ -13,11 +13,11 @@ from typing import Any
 from blackholememory.config import settings
 from blackholememory.local_endpoint_policy import open_local_url
 from blackholememory.local_endpoint_policy import read_bounded_response
-from blackholememory.mem0_adapter import get_project_mem0_memory
-from blackholememory.mem0_adapter import get_global_core_memory
+from blackholememory.mem0_adapter import get_mem0_memory
 from blackholememory.mem0_adapter import get_qdrant_client
 from blackholememory.mem0_adapter import global_collection_name
 from blackholememory.mem0_adapter import local_collection_name
+from blackholememory.projection_generation_binding import active_projection_generation_bindings
 from blackholememory.resource_limits import LLM_INVENTORY_HTTP_TIMEOUT_SECONDS
 from blackholememory.runtime_endpoints import endpoint_url
 
@@ -71,26 +71,60 @@ def _find_native_point(collection_name: str) -> Any | None:
     return None
 
 
-def validate(project: str = "blackholememory") -> dict[str, Any]:
-    _resolve_authoritative_provider_endpoint()
-    contours = []
-    for origin, collection_name, memory in (
-        ("LOCAL", local_collection_name(project), get_project_mem0_memory(project)),
-        ("GLOBAL", global_collection_name(), get_global_core_memory()),
-    ):
-        point = _find_native_point(collection_name)
-        if point is None:
-            contours.append({"origin": origin, "ok": False, "reason": "no native point with user_id and data"})
-            continue
-        payload = dict(getattr(point, "payload", None) or {})
-        content = str(payload.get("data") or "")
-        query = " ".join(content.split()[:12])
+def _collection_dimensions(collection_name: str) -> int:
+    info = get_qdrant_client().get_collection(collection_name)
+    return int(info.config.params.vectors.size)
+
+
+def _model_for_dimensions(dimensions: int) -> str:
+    if dimensions == 768:
+        return "text-embedding-nomic-embed-text-v1.5"
+    if dimensions == 1024:
+        return "text-embedding-bge-m3"
+    raise RuntimeError(f"unsupported native collection dimensions: {dimensions}")
+
+
+def _local_route(project: str) -> tuple[str, str, int]:
+    database = settings.runtime_dir / "live-memory" / "memories.sqlite3"
+    bindings = active_projection_generation_bindings(database)
+    normalized = project.replace("_", "-")
+    binding = next(
+        (
+            item
+            for item in bindings
+            if item.project == project or item.project.replace("_", "-") == normalized
+        ),
+        None,
+    )
+    if binding is not None:
+        return binding.target_collection, binding.embedding_model, binding.vector_dimensions
+    collection = local_collection_name(project)
+    dimensions = _collection_dimensions(collection)
+    return collection, _model_for_dimensions(dimensions), dimensions
+
+
+def _search_native(
+    *,
+    collection_name: str,
+    model_name: str,
+    dimensions: int,
+    query: str,
+    source_id: Any,
+    point_id: Any,
+) -> tuple[int, int]:
+    previous_model = settings.mem0_embedding_model
+    previous_dimensions = settings.mem0_embedding_dims
+    try:
+        settings.mem0_embedding_model = model_name
+        settings.mem0_embedding_dims = dimensions
+        get_mem0_memory.cache_clear()
+        memory = get_mem0_memory(collection_name, ensure_collection=False)
         result = memory.search(
             query,
             top_k=20,
             filters={
                 "user_id": settings.mem0_user_id,
-                "AND": [{"source_id": payload.get("source_id")}],
+                "AND": [{"source_id": source_id}],
             },
         )
         results = result.get("results") if isinstance(result, dict) else []
@@ -100,20 +134,50 @@ def validate(project: str = "blackholememory") -> dict[str, Any]:
             for item in results
             if isinstance(item, dict)
             and (
-                str((item.get("metadata") or {}).get("source_id") or "") == str(payload.get("source_id") or "")
-                or str(item.get("id") or "") == str(getattr(point, "id", "") or "")
+                str((item.get("metadata") or {}).get("source_id") or "") == str(source_id or "")
+                or str(item.get("id") or "") == str(point_id or "")
             )
         ]
+        return len(results), len(matched)
+    finally:
+        settings.mem0_embedding_model = previous_model
+        settings.mem0_embedding_dims = previous_dimensions
+        get_mem0_memory.cache_clear()
+
+
+def validate(project: str = "blackholememory") -> dict[str, Any]:
+    _resolve_authoritative_provider_endpoint()
+    contours = []
+    routes = (
+        ("LOCAL", *_local_route(project)),
+        ("GLOBAL", global_collection_name(), _model_for_dimensions(_collection_dimensions(global_collection_name())), _collection_dimensions(global_collection_name())),
+    )
+    for origin, collection_name, model_name, dimensions in routes:
+        point = _find_native_point(collection_name)
+        if point is None:
+            contours.append({"origin": origin, "ok": False, "reason": "no native point with user_id and data"})
+            continue
+        payload = dict(getattr(point, "payload", None) or {})
+        content = str(payload.get("data") or "")
+        query = " ".join(content.split()[:12])
+        result_count, matched_count = _search_native(
+            collection_name=collection_name,
+            model_name=model_name,
+            dimensions=dimensions,
+            query=query,
+            source_id=payload.get("source_id"),
+            point_id=getattr(point, "id", ""),
+        )
         contours.append(
             {
                 "origin": origin,
-                "ok": bool(matched),
+                "ok": bool(matched_count),
                 "collection": collection_name,
                 "point_id": str(getattr(point, "id", "") or ""),
                 "source_id": payload.get("source_id"),
                 "query": query,
-                "result_count": len(results),
-                "matched_count": len(matched),
+                "result_count": result_count,
+                "matched_count": matched_count,
             }
         )
     return {

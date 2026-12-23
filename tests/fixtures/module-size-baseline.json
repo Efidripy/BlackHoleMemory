@@ -160,7 +160,7 @@
   "scripts/validate-bhm-memory-class.py": 104,
   "scripts/validate-bhm-migration.py": 110,
   "scripts/validate-bhm-native-code-search-acceptance.py": 204,
-  "scripts/validate-bhm-native-retrieval-acceptance.py": 141,
+  "scripts/validate-bhm-native-retrieval-acceptance.py": 205,
   "scripts/validate-bhm-packaging-profiles.py": 119,
   "scripts/validate-bhm-parser-parity.py": 102,
   "scripts/validate-bhm-provenance-attestation.py": 33,
