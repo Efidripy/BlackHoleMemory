@@ -138,3 +138,24 @@ def test_never_upgrades_even_if_one_source_covers_everything(status):
     assert result["signals"]["parts"]["positions"] == [1, 1]
     assert result["status"] == status and result["reason"] == "prior_reason"
     assert assess_parts(QUERY, [], base)["signals"]["parts"]["status"] == "unsupported"
+
+
+def test_a_limit_question_requires_a_value_in_the_statement():
+    query = "Какой лимит сохранения снимков задаёт политика основного хранилища? Где журналы Beacon?"
+    row = hit("The storage snapshot retention policy describes nightly maintenance.")
+    assert assess_parts(query, [row], BASE)["signals"]["parts"]["covered"] == 0
+    row = hit("The storage snapshot policy sets a maximum of 20 snapshots.")
+    assert assess_parts(query, [row], BASE)["signals"]["parts"]["covered"] == 1
+
+
+def test_heading_or_question_echo_is_not_confirmation():
+    row = {**hit("Other facts."), "title": FIRST}
+    echo = hit("How do I restart the Atlas service?")
+    assert assess_parts(QUERY, [row, echo], BASE)["signals"]["parts"]["covered"] == 0
+
+
+@pytest.mark.parametrize("grade", [1.5, 4.6, "invalid", float("nan")])
+def test_model_rejected_clause_cannot_confirm_coverage(grade):
+    row = hit(SECOND, llm_rerank_score=grade)
+    result = assess_parts(QUERY, [hit(FIRST), row], BASE)
+    assert result["signals"]["parts"]["positions"] == [1, None]

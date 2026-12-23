@@ -34,6 +34,17 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
     identifiers = {name.casefold() for name in _IDENTIFIER.findall(query)} - {
         "blackholememory"
     }
+    # Product-like hyphenated names must occur as a whole. A match for
+    # either component alone can otherwise be mistaken for a known subject.
+    identifiers.update(
+        name.casefold()
+        for name in _COMPOUND.findall(query)
+        if "-" in name
+        and (
+            any(c.isdigit() for c in name)
+            or all(part[:1].isupper() for part in name.split("-"))
+        )
+    )
     if identifiers:
         present = {
             word.casefold()

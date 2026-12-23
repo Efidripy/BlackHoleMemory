@@ -17,6 +17,7 @@ from .retrieval_history_noise import knowledge_first
 from .retrieval_supporting import supporting_answer
 
 _LOG = logging.getLogger(__name__)
+_CLAUSE_BUDGET = 1.8
 
 
 _PAST = re.compile(
@@ -26,11 +27,12 @@ _PAST = re.compile(
 )
 _HISTORY_ANCHOR = re.compile(
     r"\b(?:ранее|раньше|тогда|изначально|прежде|в прошлом|истори[июя]|до перехода|"
+    r"во время (?:выпуска|аудита|перехода)|в ходе (?:проверки|аудита|миграции)|"
     r"previously|formerly|originally|back then|in the past|historical|"
     r"20\d\d(?:-\d\d-\d\d)?|\d{1,2}\.\d{1,2}\.\d{4})\b"
 )
 _EVENT = re.compile(
-    r"\b(?:почему|зачем|когда|как|чем|что|како\w+|каки\w+|какую|где|why|when|what|how|which|where)\b"
+    r"\b(?:почему|зачем|когда|как|чем|что|кто|куда|откуда|како\w+|каки\w+|какую|где|why|when|what|how|which|where|who)\b"
 )
 _ACTION = re.compile(
     r"\b(?:решили|сделали|заменили|добавили|меняли|переименовали|изменил\w*|выбрали|"
@@ -38,6 +40,10 @@ _ACTION = re.compile(
     r"был[аои]?|работал[аои]?|использовал\w*|сохранили|потребовал\w*|понадобил\w*|"
     r"проверял\w*|устранили|выпустили|оставили|выяснили|отличал\w*|поменял\w*|"
     r"перенесли|договорились|пришлось|остал\w*|произошл\w*|показал[аои]?|приняли|"
+    r"определили|определяли|отнесли|отвели|распорядились|назначили|выделили|завершили|"
+    r"проверили|обнаружили|подтвердили|включили|отключили|запретили|разрешили|зафиксировали|"
+    r"предложили|отложили|закрыли|признали|нашли|удалили|выявили|настроили|провели|"
+    r"установили|получили|выяснилось|привело|помогло|потребовалось|"
     r"was|were|did|decided|replaced|changed|switched|added|fixed|migrated|introduced)\b"
 )
 _PRESENT = re.compile(
@@ -139,7 +145,7 @@ def _local_candidate(part, row):
         for k in ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
     ):
         return False
-    score = row.get("score")
+    score = meta.get("raw_qdrant_score") or row.get("score")
     sr, lr = meta.get("semantic_rank"), meta.get("lexical_rank")
     if not (
         type(score) in (float, int)
@@ -160,10 +166,23 @@ def _local_candidate(part, row):
     if not required.issubset(words):
         return False
     shared = _concepts(query_words).keys() & _concepts(words).keys()
-    return len(shared - {"api", "bhm", "mcp", "project", "memory"}) >= 2
+    specific = shared - {"api", "bhm", "mcp", "project", "memory"}
+    return len(specific) >= 2 or (
+        sr == lr == 1
+        and score >= 0.6
+        and any(
+            any(c.isalpha() for c in w) and any(c.isdigit() for c in w)
+            for w in required
+        )
+    )
 
 
 async def complement(query, project, hits, filters, search, started):
+    batches = await lookup_parts(query, project, hits, filters, search, started)
+    return merge_parts(query, project, hits, batches)
+
+
+async def lookup_parts(query, project, hits, filters, search, started):
     """Look up at most two missing clauses, never widening a caller filter.
 
     The sub-searches are local to the same project and skip optional reranking
@@ -172,17 +191,16 @@ async def complement(query, project, hits, filters, search, started):
     """
     parts = split_parts(query)
     if not parts or not hits:
-        return hits
-    ordered = rank_parts(query, hits)
-    coverage = assess_parts(query, ordered[:3], {})["signals"]["parts"]
+        return {}
+    coverage = assess_parts(query, rank_parts(query, hits)[:3], {})["signals"]["parts"]
     missing = [
         part
         for part, position in zip(parts, coverage["positions"], strict=True)
         if position is None and len(part.split()) >= 2
     ][:2]
-    budget = min(1.8, 7.5 - (time.perf_counter() - started))
+    budget = min(_CLAUSE_BUDGET, 6.5 - (time.perf_counter() - started))
     if not missing or budget <= 0:
-        return ordered
+        return {}
 
     async def lookup(part):
         try:
@@ -202,10 +220,31 @@ async def complement(query, project, hits, filters, search, started):
             _LOG.warning("Optional clause search failed (%s)", type(exc).__name__)
             return []
 
-    try:
-        async with asyncio.timeout(budget):
-            batches = await asyncio.gather(*(lookup(part) for part in missing))
-    except TimeoutError:
+    async def bounded(part):
+        try:
+            async with asyncio.timeout(budget):
+                return await lookup(part)
+        except TimeoutError:
+            return []
+
+    # A slow second clause must not erase the first completed batch.
+    batches = await asyncio.gather(*(bounded(part) for part in missing))
+    return {part: rows for part, rows in zip(missing, batches, strict=True) if rows}
+
+
+def merge_parts(query, project, hits, batches):
+    """Use only the clauses still missing after full-query scoring."""
+    ordered = rank_parts(query, hits)
+    if not batches or not ordered:
+        return ordered
+    parts = split_parts(query)
+    coverage = assess_parts(query, ordered[:3], {})["signals"]["parts"]
+    missing = [
+        part
+        for part, position in zip(parts, coverage["positions"], strict=True)
+        if position is None and batches.get(part)
+    ]
+    if not missing:
         return ordered
 
     def identity(hit):
@@ -215,7 +254,8 @@ async def complement(query, project, hits, filters, search, started):
     seen = set(existing)
     extra = []
     alternatives = []
-    for part, batch in zip(missing, batches, strict=True):
+    for part in missing:
+        batch = batches[part]
         candidate = None
         for hit in batch[:4]:
             meta = hit.get("metadata") or {}
@@ -252,7 +292,9 @@ async def complement(query, project, hits, filters, search, started):
     # Keep one occurrence of every original record, retaining only additions
     # that the clause matcher actually promoted into the first three slots.
     candidates = rank_parts(query, [*ordered[:12], *extra])
-    promoted = {id(hit) for hit in candidates[:3]}
+    # A short original page alone does not qualify an unrelated addition.
+    confirmed = assess_parts(query, candidates[:3], {})["signals"]["parts"]
+    promoted = {id(candidates[pos - 1]) for pos in confirmed["positions"] if pos}
     inserted = [hit for hit in extra if id(hit) in promoted]
     ranked = (
         rank_parts(query, [*ordered[:12], *inserted, *ordered[12:]])
@@ -302,7 +344,13 @@ async def complement(query, project, hits, filters, search, started):
         )
         if slot is not None:
             ranked = [r for r in ranked if identity(r) != key]
-            ranked.insert(slot, row)
+            # Inserting at two must not push an already reserved third
+            # source off the page. Put the displaced candidate after it.
+            if slot == 1 and len(ranked) >= 3:
+                displaced, ranked[1] = ranked[1], row
+                ranked.insert(3, displaced)
+            else:
+                ranked.insert(slot, row)
             locked.add(min(slot, len(ranked) - 1))
     return ranked
 

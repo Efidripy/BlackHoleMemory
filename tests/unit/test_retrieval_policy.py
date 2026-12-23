@@ -23,6 +23,9 @@ from blackholememory.retrieval_policy import (
     [
         "Как было с очередью раньше?",
         "Почему заменили обработчик?",
+        "Кто был ответственным за завершение миграции?",
+        "Куда отнесли настройки во время аудита?",
+        "Как определяли работоспособность очереди?",
         "Что решили в сентябре?",
         "How did we configure the queue?",
         "Which provider was used in June?",
@@ -277,3 +280,105 @@ def test_missing_subquery_budget_does_not_start_additional_requests():
     assert asyncio.run(
         complement(query, "demo", [record], {}, forbidden, time.perf_counter() - 20)
     ) == [record]
+
+
+def test_slow_clause_does_not_discard_successful_sibling(monkeypatch):
+    from blackholememory import retrieval_policy as policy
+
+    monkeypatch.setattr(policy, "_CLAUSE_BUDGET", 0.04)
+    first = hit("a", "Completely unrelated note.")
+    second = hit("b", "Database backups use snapshot recovery.")
+    cancelled = []
+
+    async def lookup(part, *args, **kwargs):
+        if "logs" in part:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.append(True)
+        return [second], 1
+
+    query = "Where are server logs? How to restore database backups?"
+    result = asyncio.run(
+        complement(query, "demo", [first], {}, lookup, time.perf_counter())
+    )
+    assert cancelled == [True]
+    assert [row["id"] for row in result] == ["a", "b"]
+
+
+def test_merge_protects_two_different_context_slots():
+    from blackholememory.retrieval_policy import merge_parts
+
+    query = "How do I restore regional backups for all production deployments? Where are additional server logs for the engineering teams?"
+    hits = [hit("x", "Overview."), hit("y", "Unrelated."), hit("z", "Unrelated.")]
+    left = hit("a", "Use the backup recovery tool.")
+    right = hit("b", "Server logs in directory B.")
+    batches = dict(zip(split_parts(query), [[left], [right]], strict=True))
+    result = merge_parts(query, "demo", hits, batches)
+    assert {row["id"] for row in result[:3]} == {"x", "a", "b"}
+    assert len(result) == len({row["id"] for row in result}) == 5
+
+
+def test_short_page_rejects_unrelated_clause_results():
+    from blackholememory.retrieval_policy import merge_parts
+
+    query = "Server logs? Database recovery?"
+    hits = [hit("x", "Overview.")]
+    other = hit("bad", "Completely unrelated.")
+    assert merge_parts(query, "demo", hits, {"Server logs": [other]}) == hits
+
+
+def test_absent_compound_name_cannot_be_supplied_by_two_words():
+    row = hit("r", "Atlas and North are separate backup systems.")
+    row["metadata"]["llm_rerank_score"] = 10
+    result = evaluate(Request(query="Где хранятся копии Atlas-North?"), [row])
+    assert result["reason"] == "missing_named_subjects"
+
+
+def test_existing_coverage_does_not_spend_clause_budget():
+    async def forbidden(*args, **kwargs):
+        pytest.fail("No additional retrieval needed")
+
+    rows = [
+        hit("a", "Server logs in folder A."),
+        hit("b", "Unrelated."),
+        hit("c", "Unrelated."),
+        hit("d", "Backup recovery for the database."),
+    ]
+    query = "Where are server logs? How to restore database backups?"
+    result = asyncio.run(
+        complement(query, "demo", rows, {}, forbidden, time.perf_counter())
+    )
+    assert result[1]["id"] == "d"
+
+
+def test_parent_cancellation_observes_late_provider_failure(monkeypatch):
+    from blackholememory import app_core_fallback as fallback
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        observed = asyncio.Event()
+
+        async def late(*args):
+            started.set()
+            await release.wait()
+            raise ValueError("late provider failure")
+
+        consume = fallback._consume_late_read_worker
+
+        def collect(task):
+            consume(task)
+            observed.set()
+
+        monkeypatch.setattr(fallback, "_run_bounded_provider_call", late)
+        monkeypatch.setattr(fallback, "_consume_late_read_worker", collect)
+        task = asyncio.create_task(fallback._run_timed_retrieval_contour("test", None))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await asyncio.wait_for(observed.wait(), timeout=1)
+
+    asyncio.run(run())

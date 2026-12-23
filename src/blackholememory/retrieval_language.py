@@ -169,6 +169,59 @@ _FAMILIES = (
     ("migration migrations migrate migrated", "миграция", ""),
     ("rollback", "откат", "откатить"),
     ("duplicate duplicates", "дубликат", "дубли дублей"),
+    ("snapshot snapshots", "снимок", "снимка снимков снимки снимками"),
+    ("rotation rotate rotated", "ротация", "ротировать"),
+    ("retention retain retained", "", "сохранили сохраняет сохраняются"),
+    (
+        "architecture architectural",
+        "архитектура",
+        "архитектурную архитектурный архитектурной",
+    ),
+    ("research study", "исследование", "исследований"),
+    ("ecosystem ecosystems", "экосистема", ""),
+    ("limit limits maximum", "лимит предел ограничение", "ограничен максимум"),
+    ("default defaults", "умолчание", "умолчанию"),
+    ("save saved saving", "сохранение", "записать сохранять сохраняется сохранить"),
+    ("hardlink hardlinks hardlinked", "", "хардлинк хардлинки"),
+    ("symlink symlinks", "", "симлинк симлинки"),
+    (
+        "reject rejects rejected",
+        "блокировка",
+        "отклоняет отклонить блокирует заблокирован",
+    ),
+    ("hook hooks", "хук", "хуков"),
+    ("event events", "событие", "событий"),
+    ("source sources", "источник", ""),
+    ("policy policies", "политика", "политик"),
+    ("rule rules", "правило", "правил"),
+    ("flag flags", "флаг", ""),
+    ("parameter parameters", "параметр", ""),
+    ("field fields", "поле", "поля полей"),
+    ("mode modes", "режим", ""),
+    ("location locations", "расположение", "находится находятся"),
+    ("value values", "значение", "значений"),
+    ("time duration", "время", "времени"),
+    ("interval intervals", "интервал", ""),
+    ("threshold thresholds", "порог", ""),
+    ("format formats", "формат", ""),
+    ("session sessions", "сессия", "сессий"),
+    ("route routes routing", "маршрут маршрутизация", ""),
+    ("command commands", "команда", "команд"),
+    ("process processes", "процесс", ""),
+    ("owner owners", "владелец", "владельца владельцы"),
+    ("token tokens", "токен", ""),
+    ("authorization", "авторизация", ""),
+    ("contract contracts", "контракт", ""),
+    ("transport", "транспорт", ""),
+    ("artifact artifacts", "артефакт", ""),
+    ("component components", "компонент", ""),
+    ("provider providers", "провайдер", ""),
+    ("model models", "модель", "моделей"),
+    ("graph graphs", "граф", ""),
+    ("embedding embeddings", "эмбеддинг", ""),
+    ("metadata", "", "метаданные метаданных"),
+    ("identifier identifiers", "идентификатор", ""),
+    ("document documents", "документ", ""),
 )
 
 
@@ -256,6 +309,14 @@ def _words(text: str) -> list[str]:
     text = _CONTRACTION.sub("not", text.lower())
     text = re.sub(r"\bкаким\s+способом\b", "как", text)
     text = _DB.sub("бд", _BACKUP.sub("бэкап", text))
+    text = re.sub(
+        r"\bж[её]стк(?:ая|ие|ую|ой|их|ими) ссылк(?:а|и|у|ой|ами|ах)\b", "хардлинк", text
+    )
+    text = re.sub(
+        r"\bсимволическ(?:ая|ие|ую|ой|их|ими) ссылк(?:а|и|у|ой|ами|ах)\b",
+        "симлинк",
+        text,
+    )
     return [
         word.replace("ё", "е") if word.isalpha() else word
         for word in _TOKEN.findall(text)
@@ -314,6 +375,26 @@ def missing_setup_context(query: str, name: str, texts: list[str]) -> bool:
             ):
                 return False
     return True
+
+
+_QUANTITY = re.compile(
+    r"\b(?:сколько|скольких|скольки|how many|how much|how long|what number|"
+    r"како[йе] (?:максимальн\w+ |минимальн\w+ )?(?:лимит|порог|время|число|количество|таймаут|интервал))\b",
+    re.I,
+)
+_AMOUNT = re.compile(
+    r"(?<![\w.-])\d+(?:[.,]\d+)?(?:\s*(?:ms|s|mb|gb|мс|сек|мин|мб|гб))?\b|"
+    r"\b(?:one|two|three|four|five|zero|unlimited|none|один|одна|два|две|три|четыре|пять|ноль|без ограничений)\b",
+    re.I,
+)
+
+
+def has_answer_focus(query: str, statement: str) -> bool:
+    """Do not count a topic mention as a requested measurement."""
+    if not _QUANTITY.search(query):
+        return True
+    given = {m.group().casefold() for m in _AMOUNT.finditer(query)}
+    return any(m.group().casefold() not in given for m in _AMOUNT.finditer(statement))
 
 
 def compare_language(query: str, text: str) -> LanguageMatch:

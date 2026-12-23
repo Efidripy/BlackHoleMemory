@@ -24,7 +24,7 @@ from .retrieval_budget import rerank_in_budget
 from .retrieval_corroboration import protect_joint_leader
 from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
-from .retrieval_policy import complement, order_results
+from .retrieval_policy import lookup_parts, merge_parts, order_results
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache, embedding_cache_key, embed_query_with_cache
 from .mem0_adapter import get_project_mem0_memory, storage_runtime_state
@@ -589,14 +589,11 @@ async def _run_timed_retrieval_contour(name: str, worker: Any, /, *args: Any, **
             duration_ms=(time.perf_counter() - started) * 1000.0,
             result=result,
         )
+    except asyncio.CancelledError:
+        worker_task.add_done_callback(_consume_late_read_worker)
+        raise
     except TimeoutError as exc:
-        def consume_late_result(task: asyncio.Task[Any]) -> None:
-            try:
-                task.result()
-            except (asyncio.CancelledError, Exception):  # broad: consume late timed-out worker completion
-                pass
-
-        worker_task.add_done_callback(consume_late_result)
+        worker_task.add_done_callback(_consume_late_read_worker)
         return _TimedRetrievalContour(
             name=name,
             duration_ms=(time.perf_counter() - started) * 1000.0,
@@ -874,6 +871,11 @@ async def federated_search(
             include_temporal_unknown=include_temporal_unknown, include_archived=include_archived,
             include_logs=include_logs, include_historical=include_historical))
 
+    # Exact/alias work starts before embedding and can outlive a cancelled
+    # sub-query. Observe late completions even on an early return.
+    for background in (exact_task, alias_task):
+        if background is not None:
+            background.add_done_callback(_consume_late_read_worker)
     vector_text = vector_query(query)
     query_embedding = None
     embedding_duration_ms = 0.0
@@ -882,10 +884,6 @@ async def federated_search(
             query_embedding, embedding_duration_ms = await _prepare_federated_query_embedding(project_name, vector_text)
         except Exception as exc:  # broad: embedding failure must cancel late workers before propagating
             _LOGGER.warning("Federated embedding preparation failed (%s)", type(exc).__name__)
-            if exact_task is not None:
-                exact_task.add_done_callback(_consume_late_read_worker)
-            if alias_task is not None:
-                alias_task.add_done_callback(_consume_late_read_worker)
             raise
 
     local_task = asyncio.create_task(
@@ -933,9 +931,6 @@ async def federated_search(
         else:
             global_hits = contour.result
     if errors and not local_hits and not global_hits:
-        for task in (exact_task, alias_task):
-            if task is not None:
-                task.add_done_callback(_consume_late_read_worker)
         if isinstance(errors[0], TimeoutError):
             raise ResponseTimeout("vector retrieval contour timed out") from errors[0]
         raise errors[0]
@@ -1003,10 +998,20 @@ async def federated_search(
         titles[metadata["source_id"]] = metadata.pop("raw_title", None)
     ranked_hits = protect_joint_leader(length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered)))
     rerank_trace = {}
+    batches = {}
     if include_rerank:
-        ranked_hits = await rerank_in_budget(
+        # The scorer copies its input. Clause lookups read the original page
+        # and share the caller's lifetime, without recursively scoring results.
+        scoring = rerank_in_budget(
             llm_rerank.rerank_hits, query, ranked_hits, started, diagnostics=rerank_trace,
         )
+        if temporal_filter_requested:
+            ranked_hits = await scoring
+        else:
+            ranked_hits, batches = await asyncio.gather(
+                scoring,
+                lookup_parts(query, project_name, ranked_hits, filters, federated_search, started),
+            )
     ranked_hits = retrieval_lessons.promote(ranked_hits, project_name, lesson)
     ranked_hits = cap_checkpoints_in_top(prioritize_revision(query, demote_near_duplicates(ranked_hits)))
     trace_contours = [*results]
@@ -1019,8 +1024,8 @@ async def federated_search(
         if title:
             hit["title"] = hit["metadata"]["raw_title"] = title
     if not temporal_filter_requested:
-        if include_rerank:
-            ranked_hits = await complement(query, project_name, ranked_hits, filters, federated_search, started)
+        if batches:
+            ranked_hits = merge_parts(query, project_name, ranked_hits, batches)
         ranked_hits = order_results(query, ranked_hits, history=include_historical, hydrated=True)
     return FederatedSearchOutcome(
         hits=ranked_hits[page_offset : page_offset + page_limit],

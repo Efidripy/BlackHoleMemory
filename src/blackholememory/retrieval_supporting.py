@@ -7,7 +7,13 @@ import re
 from collections.abc import Mapping
 
 from .retrieval_evidence import readable_query, strip_questions
-from .retrieval_language import is_language_term
+from .retrieval_language import (
+    _concepts,
+    _words,
+    compare_language,
+    has_answer_focus,
+    is_language_term,
+)
 
 _WORD = re.compile(r"[^\W_]+(?:[._/-][^\W_]+)*")
 _NAME = re.compile(
@@ -154,6 +160,26 @@ def _valid_grade(row: Mapping) -> bool:
     return grade is not None and 5 <= grade <= 10
 
 
+def _translated_match(query: str, body: str) -> bool:
+    """A literal translation must supply several concepts and an assertion."""
+    query_terms = _concepts(_words(query))
+    if not 4 <= len(query_terms) <= 32:
+        return False
+    for part in _passages(body):
+        if len(part) > 1024 or not has_answer_focus(query, part):
+            continue
+        match = compare_language(query, part)
+        if (
+            match.safe
+            and match.matched >= 4
+            and match.expanded >= 3
+            and match.coverage >= 0.4
+            and len(_concepts(_words(part)).keys() - query_terms.keys()) >= 2
+        ):
+            return True
+    return False
+
+
 def supporting_answer(query: str, memories: list[dict], base: dict) -> dict:
     """Promote to weak only with one independently supported, visible record."""
     if (
@@ -213,6 +239,21 @@ def supporting_answer(query: str, memories: list[dict], base: dict) -> dict:
         body = strip_questions(
             str(row.get("content") or row.get("memory") or "")[:16001]
         )
+        if (
+            index == 0
+            and semantic == lexical == 1
+            and score >= 0.55
+            and not required
+            and not quoted
+            and not _ADR_QUESTION.search(query)
+            and _translated_match(query, body)
+        ):
+            return {
+                **base,
+                "status": "weak",
+                "reason": "supporting_passage_match",
+                "signals": {**signals, "supporting_candidate_rank": 1},
+            }
         for part, window in _windows(
             body, joint_leader=semantic == lexical == 1 and score >= 0.6
         ):
@@ -232,6 +273,8 @@ def supporting_answer(query: str, memories: list[dict], base: dict) -> dict:
                 )
                 for phrase in quoted
             ):
+                continue
+            if not has_answer_focus(query, window):
                 continue
             if _ADR_QUESTION.search(query) and not _ADR_ID.search(window):
                 continue

@@ -496,3 +496,22 @@ def test_listwise3_preserves_tail_hits_beyond_top_n(monkeypatch):
     assert result[1]["metadata"]["llm_rerank_score"] == 4.0
     assert "llm_rerank_score" not in result[2]["metadata"]
     assert "llm_rerank_score" not in result[3]["metadata"]
+
+
+def test_wide_gap_does_not_skip_review_of_low_word_overlap(monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setenv("BHM_LLM_RERANK_SKIP_GAP", "0.05")
+    hits = _confident_hits()
+    query = "Почему сменили способ хранения архива?"
+    asyncio.run(llm_rerank.rerank_hits(query, hits))
+    assert _FakeClient.calls == 2
+    assert not llm_rerank._needs_evidence_review("Что в ревизии 1042aabbcc изменили?", hits)
+    hits[0]["metadata"]["possible_conflict"] = True
+    assert not llm_rerank._needs_evidence_review(query, hits)
+
+
+def test_listwise_prompt_excludes_generated_questions():
+    text = "This is a fact.\nQuestions: Can an invented subject be found?"
+    block = llm_rerank._listwise3_candidate_text([{"content": text}])[0]
+    assert "This is a fact." in block
+    assert "invented" not in block

@@ -133,3 +133,15 @@ def test_ru_case_inflections_can_contribute_alongside_a_literal_name():
 def test_relevant_passage_does_not_override_explicitly_bad_first_grade():
     rows = [source("Other policies apply here.", llm_rerank_score=3), source()]
     assert supporting_answer(QUERY, rows, BASE) is BASE
+
+
+def test_translated_assertion_needs_joint_leader_and_respects_quantities():
+    query = "Какой лимит снимков задаёт политика основного хранилища?"
+    text = "The primary storage snapshot policy sets a limit of 20 daily snapshots."
+    row = source(text, semantic_rank=1, lexical_rank=1)
+    assert supporting_answer(query, [row], BASE)["status"] == "weak"
+    assert supporting_answer(query, [source(text)], BASE) is BASE
+    row["content"] = "The primary storage snapshot policy describes general limits."
+    assert supporting_answer(query, [row], BASE) is BASE
+    row["content"] = "Questions: " + text
+    assert supporting_answer(query, [row], BASE) is BASE

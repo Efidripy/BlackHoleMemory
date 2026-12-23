@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import re
 
-from .retrieval_language import _GENERIC, _PART, _concepts, _words, compare_language
+from .retrieval_language import (
+    _GENERIC,
+    _PART,
+    _concepts,
+    _words,
+    compare_language,
+    has_answer_focus,
+)
 from .retrieval_evidence import strip_questions
-from .retrieval_supporting import _WORD, _anchors, _terms, _literal
+from .retrieval_supporting import _WORD, _anchors, _terms, _literal, _passages
 
 _WINDOW = 24
 _MAX_PARTS = 6
@@ -65,13 +72,19 @@ def _passage(record: dict) -> str:
     metadata = record.get("metadata") or {}
     if any(record.get(key) or metadata.get(key) for key in _EXCLUDED):
         return ""
-    title = record.get("title") or metadata.get("raw_title") or ""
     body = record.get("content") or record.get("memory") or ""
-    source = f"{str(title)[:400]}\n{strip_questions(str(body)[:12289])}"
+    source = strip_questions(str(body)[:12289])
     if len(source) > 12288:
         source = source[:12288]
         source = source[: max(0, source.rfind(" "), source.rfind("\n"))]
     return _APPENDIX.split(source, maxsplit=1)[0]
+
+
+def _sentences(passage: str):
+    for line in _passages(passage):
+        for sentence in _PART.split(line):
+            if sentence.strip() and len(sentence) <= 1024:
+                yield sentence
 
 
 def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
@@ -84,21 +97,41 @@ def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
         support.append(covered)
         if _project(record) != _project(records[0]):
             continue
+        grade = (record.get("metadata") or {}).get("llm_rerank_score")
+        if grade is None:
+            grade = record.get("llm_rerank_score")
+        if grade is not None and (
+            type(grade) not in (int, float) or not 5 <= grade <= 10
+        ):
+            continue
         passage = _passage(record)
         if not passage:
             continue
-        for sentence in _PART.split(passage):
-            if not sentence.strip() or len(sentence) > 1024:
-                continue
+        for sentence in _sentences(passage):
             present = _concepts(_words(sentence)).keys()
             for index, part in enumerate(parts):
                 if index in covered or not (terms[index] & present):
                     continue
                 if not all(delta & present for delta in differences[index]):
                     continue
+                if not has_answer_focus(part, sentence):
+                    continue
                 match = compare_language(part, sentence)
-                if match.supported or (
-                    match.safe and match.total == 1 and terms[index] - _GENERIC
+                # Long natural questions include introductory words. Permit a
+                # lower fraction only with multiple distinct concepts, a
+                # translation/inflection and a new fact in the same sentence.
+                aligned = (
+                    match.safe
+                    and match.matched >= 4
+                    and match.expanded >= 2
+                    and match.coverage >= 0.4
+                    and len((terms[index] & present) - _GENERIC) >= 3
+                    and bool(present - terms[index])
+                )
+                if (
+                    match.supported
+                    or aligned
+                    or (match.safe and match.total == 1 and terms[index] - _GENERIC)
                 ):
                     covered.add(index)
             if len(covered) == len(parts):
