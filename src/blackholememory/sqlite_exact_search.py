@@ -18,7 +18,20 @@ from .retrieval_evidence import _record_tokens, _revisions, _tokens, readable_qu
 _LOGGER = logging.getLogger(__name__)
 _MAX_ACTIVE = 5000
 _MAX_MATCHES = 24
-_LOOKUP_SECONDS = 0.25
+_LOOKUP_CPU_SECONDS = 0.25
+_LOOKUP_WALL_SECONDS = 1.0
+
+
+def _lookup_deadline():
+    # A busy desktop may deschedule the reader while SQLite is mid-scan.
+    # Count actual work separately, but never let contention remove the wall cap.
+    wall = time.monotonic() + _LOOKUP_WALL_SECONDS
+    cpu = time.thread_time() + _LOOKUP_CPU_SECONDS
+
+    def expired() -> int:
+        return int(time.monotonic() >= wall or time.thread_time() >= cpu)
+
+    return expired
 
 
 def revision_terms(request: Any) -> tuple[str, set[str]] | None:
@@ -65,8 +78,7 @@ def revision_terms(request: Any) -> tuple[str, set[str]] | None:
 def _lookup_ids(repository: Any, project: str, token: str) -> list[str]:
     """Use only the current revision; don't trust a lagging projection or create a new index."""
     with closing(repository._read_connection()) as db:
-        deadline = time.monotonic() + _LOOKUP_SECONDS
-        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        db.set_progress_handler(_lookup_deadline(), 1000)
         db.execute("PRAGMA busy_timeout=100")
         size = db.execute(
             "SELECT count(*) FROM (SELECT 1 FROM memories WHERE project=? AND lifecycle='active' LIMIT ?)",

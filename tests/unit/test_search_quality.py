@@ -188,3 +188,42 @@ def test_context_only_does_not_turn_partial_overlap_into_an_answer():
         assess_answerability("shared other words", [sample])["reason"] == "context_only"
     )
     assert assess_answerability("shared details", [sample])["status"] != "none"
+
+
+def test_revision_lookup_budgets_cpu_and_wall_time_separately(monkeypatch):
+    from types import SimpleNamespace
+    from blackholememory import sqlite_exact_search as exact
+
+    wall = cpu = 0.0
+    monkeypatch.setattr(
+        exact, "time", SimpleNamespace(monotonic=lambda: wall, thread_time=lambda: cpu)
+    )
+    expired = exact._lookup_deadline()
+    wall, cpu = 0.55, 0.06
+    assert not expired()
+    wall = 1.01
+    assert expired()
+    wall, cpu = 0.30, 0.26
+    assert expired()
+
+
+def test_interrupted_sqlite_scan_defers_to_normal_search(service, monkeypatch):
+    import sqlite3
+    from blackholememory import sqlite_exact_search as exact
+
+    def interrupted(*args):
+        raise sqlite3.OperationalError("interrupted")
+
+    monkeypatch.setattr(exact, "_lookup_ids", interrupted)
+    req = request()
+    assert (
+        exact_response(
+            req,
+            revision_terms(req),
+            PROJECT,
+            service,
+            app_core_hit._memory_matches_filters,
+            app_core._serialize_memory_record,
+        )
+        is None
+    )
