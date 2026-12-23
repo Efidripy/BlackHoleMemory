@@ -119,6 +119,14 @@ def apply_abstain(response: dict, request: Any) -> dict:
     answerability = response.get("answerability") or {}
     if not getattr(request, "abstain", False) or answerability.get("status") != "none":
         return response
+    # Positions refer to facts in the returned page, never the unverified
+    # weak-match hints. Do not retain coordinates into a page we just hid.
+    signals = answerability.get("signals") or {}
+    parts = signals.get("parts")
+    if isinstance(parts, Mapping) and type(parts.get("total")) is int and 1 <= parts["total"] <= 6:
+        total = parts["total"]
+        empty = {"total": total, "covered": 0, "positions": [None] * total, "status": "unsupported"}
+        response["answerability"] = {**answerability, "signals": {**signals, "parts": empty}}
     response["memories"] = []
     response["weak_matches"] = [{"id": item.get("id"), "title": item.get("title"), "score": item.get("score")} for item in memories[:5]]
     response["hint"] = skipped_hint or "Ничего уверенно подходящего не найдено"

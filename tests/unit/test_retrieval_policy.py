@@ -382,3 +382,78 @@ def test_parent_cancellation_observes_late_provider_failure(monkeypatch):
         await asyncio.wait_for(observed.wait(), timeout=1)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Сколько результатов получили в апреле?",
+        "На скольких машинах впервые запускали импорт?",
+        "Сколько времени заняло обслуживание 9 сентября?",
+        "Какую проверку встроили при выпуске версии 3.2.1?",
+        "Какие параметры выбрали в майском эксперименте?",
+    ],
+)
+def test_past_measurement_requires_project_local_scope(query):
+    assert historical_question(query)
+    req = Request(query=query, project="demo", include_historical=False)
+    assert plan_scope(req)[2] is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Сколько места сейчас нужно для июньской версии?",
+        "Где найти журнал при обновлении клиента?",
+        "Как посмотреть журнал за 6 мая?",
+        "Какой канал выбрать при выпуске новой версии?",
+        "Как настроить сервер в релизе 2.4.0?",
+    ],
+)
+def test_event_noun_or_future_instruction_is_not_a_past_action(query):
+    assert not historical_question(query)
+
+
+def test_abstention_removes_coordinates_of_hidden_passages():
+    from blackholememory.memory_search_compact import apply_abstain
+
+    parts = {
+        "total": 2,
+        "covered": 1,
+        "positions": [1, None],
+        "candidate_positions": [1, 2],
+        "located": 2,
+        "status": "partial",
+    }
+    decision = {
+        "status": "none",
+        "reason": "missing_named_subjects",
+        "signals": {"parts": parts, "top_score": 0.6},
+    }
+    response = {
+        "memories": [hit("x", "Logs."), hit("y", "Database.")],
+        "answerability": decision,
+    }
+    shown = apply_abstain(
+        response.copy(), Request(query="Logs? Database?", abstain=False)
+    )
+    assert shown["answerability"]["signals"]["parts"] is parts
+    hidden = apply_abstain(response, Request(query="Logs? Database?", abstain=True))
+    assert not hidden["memories"] and len(hidden["weak_matches"]) == 2
+    assert hidden["answerability"]["signals"]["parts"] == {
+        "total": 2,
+        "covered": 0,
+        "positions": [None, None],
+        "status": "unsupported",
+    }
+    assert hidden["answerability"]["signals"]["top_score"] == 0.6
+    assert decision["signals"]["parts"]["covered"] == 1
+
+
+def test_named_policy_with_digits_needs_an_exact_record():
+    query = "Сколько дней действует политика закрытия очереди Nightwind65?"
+    other = hit("r", "Политика закрытия очереди Nightwind64 действует 30 дней.")
+    other["metadata"]["llm_rerank_score"] = 10
+    assert evaluate(Request(query=query), [other])["reason"] == "missing_named_subjects"
+    correct = hit("s", "Политика закрытия очереди Nightwind65 действует 7 дней.")
+    assert evaluate(Request(query=query), [correct])["status"] != "none"

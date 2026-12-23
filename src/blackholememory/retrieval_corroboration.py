@@ -45,6 +45,12 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
             or all(part[:1].isupper() for part in name.split("-"))
         )
     )
+    # A named policy or product with a numeric suffix is one identifier.
+    # Common topic words nearby cannot supply its missing name.
+    identifiers.update(
+        value.casefold()
+        for value in re.findall(r"(?<![\w.-])[A-Z][A-Za-z]{4,}\d{1,8}(?![\w.-])", query)
+    )
     if identifiers:
         present = {
             word.casefold()

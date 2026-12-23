@@ -159,3 +159,17 @@ def test_model_rejected_clause_cannot_confirm_coverage(grade):
     row = hit(SECOND, llm_rerank_score=grade)
     result = assess_parts(QUERY, [hit(FIRST), row], BASE)
     assert result["signals"]["parts"]["positions"] == [1, None]
+
+
+def test_translated_topic_can_locate_missing_quantity_without_claiming_an_answer():
+    query = (
+        "Какой лимит снимков задаёт политика основного хранилища? Где журналы Beacon?"
+    )
+    row = hit("The storage snapshot policy describes nightly maintenance.")
+    parts = assess_parts(query, [row], BASE)["signals"]["parts"]
+    assert parts["covered"] == 0 and parts["candidate_positions"] == [1, None]
+    row = hit("Aliases: The storage snapshot policy describes nightly maintenance.")
+    assert (
+        "candidate_positions"
+        not in assess_parts(query, [row], BASE)["signals"]["parts"]
+    )

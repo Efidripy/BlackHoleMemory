@@ -32,7 +32,7 @@ _HISTORY_ANCHOR = re.compile(
     r"20\d\d(?:-\d\d-\d\d)?|\d{1,2}\.\d{1,2}\.\d{4})\b"
 )
 _EVENT = re.compile(
-    r"\b(?:почему|зачем|когда|как|чем|что|кто|куда|откуда|како\w+|каки\w+|какую|где|why|when|what|how|which|where|who)\b"
+    r"\b(?:почему|зачем|когда|как|чем|что|кто|куда|откуда|како\w+|каки\w+|какую|где|сколько|скольких|скольким|why|when|what|how|which|where|who)\b"
 )
 _ACTION = re.compile(
     r"\b(?:решили|сделали|заменили|добавили|меняли|переименовали|изменил\w*|выбрали|"
@@ -49,9 +49,29 @@ _ACTION = re.compile(
 _PRESENT = re.compile(
     r"\b(?:сейчас|сегодня|теперь|текущ\w+|актуальн\w+|currently|today|now|current|latest)\b"
 )
+_IN_MONTH = (
+    r"январе|феврале|марте|апреле|мае|июне|июле|августе|сентябре|октябре|ноябре|декабре|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december"
+)
 _MONTH = re.compile(
-    r"\b(?:январе|феврале|марте|апреле|мае|июне|июле|августе|сентябре|октябре|ноябре|декабре|"
-    r"january|february|march|april|may|june|july|august|september|october|november|december)\b"
+    rf"\b(?:{_IN_MONTH}|"
+    r"января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|"
+    r"(?:январск|февральск|мартовск|апрельск|майск|июньск|июльск|августовск|сентябрьск|октябрьск|ноябрьск|декабрьск)\w+)\b"
+)
+_MONTH_PHRASE = re.compile(rf"\b(?:в|in)\s+(?:{_IN_MONTH})\b")
+
+
+# Require both an event frame and a past action. A month in a filename,
+# an upcoming deadline or a question about a current release is not enough.
+_EVENT_FRAME = re.compile(
+    r"\b(?:при (?:выпуске|подготовке|закрытии|обновлении|переходе|разборе)|"
+    r"во время|в ходе|после (?:миграции|перехода|выпуска)|на этапе|в рамках|"
+    r"в релизе|к выпуску|впервые|на момент|during|upon release)\b"
+)
+_PAST_VERB = re.compile(
+    r"\b(?:[а-я]{3,}(?:ал|ил|ял|ел|нул)(?:[ио](?:сь)?|[аи]сь|ся)|"
+    r"стал[аои]?|удалось|смогли|вошли|нашли|внесли|принесли|ввели|"
+    r"задал[аои]?|был[аои]?|пришлось|изменилось|достигли)\b"
 )
 
 
@@ -62,7 +82,10 @@ def historical_question(query: str) -> bool:
     text = " ".join(query.casefold().replace("ё", "е").split())
     # A past-tense subordinate clause often describes the setup of a current
     # problem. Do not let it switch every other clause to session history.
-    if split_parts(query) and not (_HISTORY_ANCHOR.search(text) or _MONTH.search(text)):
+    month = bool(_MONTH.search(text))
+    frame = bool(_EVENT_FRAME.search(text))
+    anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
+    if split_parts(query) and not anchored:
         return False
     if _PAST.search(text):
         return True
@@ -71,8 +94,8 @@ def historical_question(query: str) -> bool:
         and _EVENT.search(text)
         and (
             _ACTION.search(text)
-            or re.search(r"\b(?:в|in)\s+", text)
-            and _MONTH.search(text)
+            or (anchored and _PAST_VERB.search(text))
+            or _MONTH_PHRASE.search(text)
         )
     )
 

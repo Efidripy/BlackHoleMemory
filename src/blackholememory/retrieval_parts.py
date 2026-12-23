@@ -146,6 +146,7 @@ def _anchor_positions(parts, records, positions):
     with a terse statement. Locate names and identifiers in the body without
     allowing a heading, the generated appendix or another project to supply them.
     """
+    concepts = [set(_concepts(_words(part))) - _GENERIC for part in parts]
     anchors = []
     for part in parts:
         words = _WORD.findall(part)
@@ -154,12 +155,12 @@ def _anchor_positions(parts, records, positions):
         anchors.append((required, quoted, _terms(words)))
     located = list(positions)
     for index, row in enumerate(records[:_WINDOW], 1):
-        if _project(row) != _project(records[0]) or not _passage(row):
+        if all(located):
+            break
+        if _project(row) != _project(records[0]):
             continue
-        body = str(row.get("content") or row.get("memory") or "")
-        body = _APPENDIX.split(strip_questions(body[:12288]), maxsplit=1)[0]
-        for line in body.splitlines():
-            if not 20 <= len(line) <= 1600 or line.rstrip().endswith("?"):
+        for line in _passages(_passage(row)):
+            if len(line) < 20:
                 continue
             if re.match(
                 r"(?i)^\s*(?:title|заголовок|next|checks|status|tags)\s*:", line
@@ -168,6 +169,7 @@ def _anchor_positions(parts, records, positions):
             words = _WORD.findall(line)
             tokens = list(map(_literal, words))
             found = _terms(words)
+            translated = _concepts(_words(line)).keys()
             for i, (required, quoted, terms) in enumerate(anchors):
                 if located[i] or len(terms) < 3 or not required.issubset(tokens):
                     continue
@@ -190,6 +192,19 @@ def _anchor_positions(parts, records, positions):
                 )
                 if distinct and (
                     mixed or len(common) >= 3 or (required and len(common) >= 2)
+                ):
+                    located[i] = index
+                    continue
+                # Cross-language support can locate a useful passage even
+                # when the requested parameter or value is missing. Do not
+                # promote it into the array of confirmed positions.
+                shared = translated & concepts[i]
+                if (
+                    len(shared) >= 3
+                    and all(
+                        shared - other for j, other in enumerate(concepts) if i != j
+                    )
+                    and compare_language(parts[i], line).safe
                 ):
                     located[i] = index
     return located
