@@ -58,6 +58,8 @@ def test_conditional_and_purpose_are_not_separate_historical_requests():
     assert not split_parts("Если сервер не отвечает, что делать?")
     assert not split_parts("If the service stops, how do I restart it?")
     assert len(split_parts("Где журнал сервера и на какой диск пишутся копии?")) == 2
+    assert not historical_question("Как был настроен шлюз и где найти журнал?")
+    assert historical_question("Как был настроен шлюз в марте и где найти журнал?")
 
 
 @pytest.mark.parametrize(
@@ -195,6 +197,38 @@ def test_compact_excerpt_prefers_fact_over_synonym_appendix():
         {"query": "choose logs folder", "memories": [hit("a", text)]}
     )
     assert compact["memories"][0]["snippet"] == "Set the output directory using config."
+
+
+def test_leading_prompt_does_not_consume_the_body():
+    text = "Вопросы: Как устроен кэш?\nИсточником данных служит SQLite."
+    compact = compact_search_response({"query": "кэш", "memories": [hit("a", text)]})
+    assert compact["memories"][0]["snippet"] == "Источником данных служит SQLite."
+
+
+def test_clause_context_does_not_inflate_coverage_or_replace_direct_answers():
+    query = "Where are server logs? How to verify database backups across all regional deployments?"
+    first = hit("a", "Server logs in folder A.")
+    context = hit("b", "Database backups use an encrypted archive.")
+    irrelevant = hit("c", "Unrelated.")
+
+    async def lookup(*args, **kwargs):
+        return [context], 1
+
+    rows = [first, irrelevant]
+    ranked = asyncio.run(
+        complement(query, "demo", rows, {}, lookup, time.perf_counter())
+    )
+    assert [r["id"] for r in ranked] == ["a", "c", "b"]
+    assert (
+        evaluate(Request(query=query), ranked)["signals"]["parts"]["status"]
+        == "partial"
+    )
+    rejected = {**context, "metadata": {**context["metadata"], "llm_rerank_score": 0}}
+    rows = [first, irrelevant, hit("d", "Other."), rejected]
+    assert (
+        asyncio.run(complement(query, "demo", rows, {}, lookup, time.perf_counter()))
+        == rows
+    )
 
 
 def test_dated_decision_is_distinct_from_last_edit_and_unrelated_month():

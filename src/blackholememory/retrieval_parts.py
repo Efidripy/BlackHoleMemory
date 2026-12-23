@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .retrieval_language import _GENERIC, _PART, _concepts, _words, compare_language
+from .retrieval_evidence import strip_questions
 
 _WINDOW = 24
 _MAX_PARTS = 6
@@ -62,7 +63,7 @@ def _passage(record: dict) -> str:
         return ""
     title = record.get("title") or metadata.get("raw_title") or ""
     body = record.get("content") or record.get("memory") or ""
-    source = f"{str(title)[:400]}\n{str(body)[:12289]}"
+    source = f"{str(title)[:400]}\n{strip_questions(str(body)[:12289])}"
     if len(source) > 12288:
         source = source[:12288]
         source = source[: max(0, source.rfind(" "), source.rfind("\n"))]

@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Mapping
 
-from .retrieval_evidence import readable_query
+from .retrieval_evidence import readable_query, strip_questions
 from .retrieval_language import is_language_term
 
 _WORD = re.compile(r"[^\W_]+(?:[._/-][^\W_]+)*")
@@ -210,7 +210,9 @@ def supporting_answer(query: str, memories: list[dict], base: dict) -> dict:
 
             title = str(_value(row, "raw_title") or row.get("title") or "")
             anchors = required - report_months(title)
-        body = str(row.get("content") or row.get("memory") or "")
+        body = strip_questions(
+            str(row.get("content") or row.get("memory") or "")[:16001]
+        )
         for part, window in _windows(
             body, joint_leader=semantic == lexical == 1 and score >= 0.6
         ):

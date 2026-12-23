@@ -84,6 +84,11 @@ _QUESTIONS_MARKER_RE = re.compile(r"(?im)^[ \t]*(?:Вопросы|Questions):")
 
 
 def strip_questions(text: str) -> str:
+    # Some earlier imports put generated prompts on the first line. Only
+    # discard that line if a separate factual body follows it.
+    first, separator, body = text.partition("\n")
+    if separator and _QUESTIONS_MARKER_RE.match(first) and "?" in first and body.strip():
+        text = body.lstrip()
     matches = list(_QUESTIONS_MARKER_RE.finditer(text))
     if not matches:
         return text

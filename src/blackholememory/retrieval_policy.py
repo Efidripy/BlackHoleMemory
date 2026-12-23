@@ -11,6 +11,8 @@ from typing import Any
 from .retrieval_scope import resolve_history_scope
 from .retrieval_time import assess_time, rank_temporal
 from .retrieval_parts import assess_parts, rank_parts, split_parts
+from .retrieval_evidence import strip_questions
+from .retrieval_language import _concepts, _words
 from .retrieval_history_noise import knowledge_first
 from .retrieval_supporting import supporting_answer
 
@@ -21,6 +23,11 @@ _PAST = re.compile(
     r"\b(?:ранее|раньше|тогда|изначально|прежде|в прошлом|истори(?:я|ю|и) (?:решений|изменений|проекта)|"
     r"как было|что было|до перехода|предыдущ(?:ая|его|ей|ую|ий|ем)|"
     r"previously|formerly|originally|back then|in the past|what was|how did|historical decisions?)\b"
+)
+_HISTORY_ANCHOR = re.compile(
+    r"\b(?:ранее|раньше|тогда|изначально|прежде|в прошлом|истори[июя]|до перехода|"
+    r"previously|formerly|originally|back then|in the past|historical|"
+    r"20\d\d(?:-\d\d-\d\d)?|\d{1,2}\.\d{1,2}\.\d{4})\b"
 )
 _EVENT = re.compile(
     r"\b(?:почему|зачем|когда|как|чем|что|како\w+|каки\w+|какую|где|why|when|what|how|which|where)\b"
@@ -47,6 +54,10 @@ def historical_question(query: str) -> bool:
     if not query or len(query) > 1024:
         return False
     text = " ".join(query.casefold().replace("ё", "е").split())
+    # A past-tense subordinate clause often describes the setup of a current
+    # problem. Do not let it switch every other clause to session history.
+    if split_parts(query) and not (_HISTORY_ANCHOR.search(text) or _MONTH.search(text)):
+        return False
     if _PAST.search(text):
         return True
     return bool(
@@ -117,6 +128,41 @@ def order_results(query, records, *, history=False, hydrated=False):
     return rank_temporal(query, rank_parts(query, records), hydrated=hydrated)
 
 
+def _local_candidate(part, row):
+    """A second, independent retrieval signal can reserve a context position.
+
+    It is not proof of completeness and cannot upgrade the answerability grade.
+    """
+    meta = row.get("metadata") or {}
+    if any(
+        meta.get(k)
+        for k in ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
+    ):
+        return False
+    score = row.get("score")
+    sr, lr = meta.get("semantic_rank"), meta.get("lexical_rank")
+    if not (
+        type(score) in (float, int)
+        and 0.5 <= score <= 1
+        and type(sr) is int
+        and type(lr) is int
+        and 1 <= sr <= 3
+        and 1 <= lr <= 8
+    ):
+        return False
+    source = strip_questions(str(row.get("content") or row.get("memory") or "")[:10000])
+    source = re.split(r"(?im)^[ \t]*(?:синонимы|synonyms):", source, maxsplit=1)[0]
+    query_words = _words(part)
+    words = _words(source)
+    required = {
+        word for word in query_words if any(c.isdigit() or c in "_/" for c in word)
+    }
+    if not required.issubset(words):
+        return False
+    shared = _concepts(query_words).keys() & _concepts(words).keys()
+    return len(shared - {"api", "bhm", "mcp", "project", "memory"}) >= 2
+
+
 async def complement(query, project, hits, filters, search, started):
     """Look up at most two missing clauses, never widening a caller filter.
 
@@ -165,13 +211,20 @@ async def complement(query, project, hits, filters, search, started):
     def identity(hit):
         return (hit.get("metadata") or {}).get("source_id") or hit.get("id")
 
-    seen = {identity(hit) for hit in ordered}
+    existing = {identity(hit): hit for hit in ordered}
+    seen = set(existing)
     extra = []
-    for batch in batches:
+    alternatives = []
+    for part, batch in zip(missing, batches, strict=True):
+        candidate = None
         for hit in batch[:4]:
             meta = hit.get("metadata") or {}
             key = identity(hit)
-            if not key or key in seen or meta.get("project") != project:
+            if not key or meta.get("project") != project:
+                continue
+            if candidate is None and _local_candidate(part, hit):
+                candidate = key
+            if key in seen:
                 continue
             seen.add(key)
             # Reuse the authoritative copy returned by the normal scoped search.
@@ -193,18 +246,65 @@ async def complement(query, project, hits, filters, search, started):
                     layer.pop(field, None)
             clean["score"] = 0.0
             extra.append(clean)
-    if not extra:
-        return ordered
+            existing[key] = clean
+        if candidate is not None:
+            alternatives.append(candidate)
     # Keep one occurrence of every original record, retaining only additions
     # that the clause matcher actually promoted into the first three slots.
     candidates = rank_parts(query, [*ordered[:12], *extra])
     promoted = {id(hit) for hit in candidates[:3]}
     inserted = [hit for hit in extra if id(hit) in promoted]
-    return (
+    ranked = (
         rank_parts(query, [*ordered[:12], *inserted, *ordered[12:]])
         if inserted
         else ordered
     )
+    # Keep the lead and any explicitly confirmed positions. A model's
+    # rejection for the full question must not be bypassed by a sub-query.
+    locked = {
+        0,
+        *(
+            pos - 1
+            for pos in assess_parts(query, ranked[:3], {})["signals"]["parts"][
+                "positions"
+            ]
+            if pos
+        ),
+    }
+    for key in alternatives:
+        row = existing[key]
+        if row in ranked[:3]:
+            locked.add(ranked.index(row))
+            continue
+        meta = row.get("metadata") or {}
+        if any(
+            meta.get(k)
+            for k in ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
+        ):
+            continue
+        grade = meta.get("llm_rerank_score")
+        if grade is not None and (
+            type(grade) not in (int, float) or not 4 < grade <= 10
+        ):
+            continue
+        slot = next(
+            (
+                i
+                for i in (2, 1)
+                if i not in locked
+                and (
+                    i >= len(ranked)
+                    or ((ranked[i].get("metadata") or {}).get("llm_rerank_score") or 0)
+                    < 5
+                )
+            ),
+            None,
+        )
+        if slot is not None:
+            ranked = [r for r in ranked if identity(r) != key]
+            ranked.insert(slot, row)
+            locked.add(min(slot, len(ranked) - 1))
+    return ranked
 
 
 def finalize_scope(response: dict, history, inferred: bool) -> dict:
