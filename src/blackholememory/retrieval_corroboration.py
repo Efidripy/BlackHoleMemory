@@ -15,6 +15,9 @@ from .retrieval_language import (
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
 _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{2,48})+\b")
+_IDENTIFIER = re.compile(
+    r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[\w-]*|[A-Z][a-z]+(?:[A-Z][a-z]+){2,})(?![\w-])"
+)
 
 
 def _text(item: Mapping[str, Any]) -> str:
@@ -26,7 +29,20 @@ def _text(item: Mapping[str, Any]) -> str:
 
 def missing_subjects(query: str, memories: list[dict]) -> bool:
     """A model grade cannot supply missing subjects or resource setup instructions."""
-    if len(query) > 512 or not re.search("[а-яА-ЯёЁ]", query):
+    if len(query) > 512:
+        return False
+    identifiers = {name.casefold() for name in _IDENTIFIER.findall(query)} - {
+        "blackholememory"
+    }
+    if identifiers:
+        present = {
+            word.casefold()
+            for hit in memories[:5]
+            for word in re.findall(r"[\w-]+", _text(hit))
+        }
+        if identifiers - present:
+            return True
+    if not re.search("[а-яА-ЯёЁ]", query):
         return False
     names = {
         name.casefold() for name in _NAME.findall(query) if not is_language_term(name)
@@ -89,11 +105,40 @@ def _direct_tie(hits: list[dict]) -> list[dict]:
     return hits
 
 
-def preserve_consensus(hits: list[dict]) -> list[dict]:
+def _passage_candidate(query: str, hits: list[dict]) -> int | None:
+    """Reserve a context slot for a strongly matching paraphrase, never the lead."""
+    for index, hit in enumerate(hits[:12]):
+        meta = hit.get("metadata") or {}
+        if meta.get("lexical_rank") != 1 or not _eligible(meta):
+            continue
+        rank = meta.get("semantic_rank")
+        grade = meta.get("llm_rerank_score")
+        if type(rank) is not int or rank > 8 or rank < 1:
+            continue
+        if grade is not None and (
+            type(grade) not in (int, float) or not 4 < grade <= 10
+        ):
+            continue
+        match = compare_language(query, _text(hit))
+        if match.supported and match.matched >= 4 and match.expanded >= 2:
+            return index
+    return None
+
+
+def preserve_consensus(hits: list[dict], query: str = "") -> list[dict]:
     """Retain a jointly supported result if the scorer displaced all of them."""
     if len(hits) < 2:
         return hits
     hits = _direct_tie(hits)
+    if query and len(hits) > 3:
+        candidate = _passage_candidate(query, hits)
+        if candidate is not None and candidate >= 3:
+            return [
+                *hits[:2],
+                hits[candidate],
+                *hits[2:candidate],
+                *hits[candidate + 1 :],
+            ]
     candidates = []
     for index, hit in enumerate(hits[:10]):
         meta = hit.get("metadata") or {}
@@ -141,11 +186,16 @@ def corroborated(
         or meta.get("retrieval_route") in {"alias", "exact-identifier", "lesson"}
         or (grade is not None and not 5 <= grade <= 10)
         or semantic_rank != 1
-        or lexical_rank not in (1, 2, 3)
+        or lexical_rank not in (1, 2, 3, 4, 5)
         or not 0.45 <= scores[0] <= 1
     ):
         return False
-    match = compare_language(query, _text(item))
+    # Curated synonyms can locate a document, but only its own text can
+    # overturn an abstention.
+    passage = re.split(r"(?im)^[ \t]*(?:синонимы|synonyms):", _text(item), maxsplit=1)[
+        0
+    ]
+    match = compare_language(query, passage)
     signals["language_match"] = {
         "matched": match.matched,
         "terms": match.total,
@@ -155,6 +205,14 @@ def corroborated(
     }
     if not match.safe or match.matched < 2 or not match.expanded:
         return False
+    if lexical_rank > 3:
+        return (
+            match.supported
+            and match.matched >= 3
+            and match.coverage >= 0.75
+            and match.expanded >= 2
+            and scores[0] >= 0.55
+        )
     # Require either substantial passage coverage, a verbatim compound name,
     # or clear separation from the nearest competing result. Never infer a
     # large gap from a one-item page, or compare with the average tail.

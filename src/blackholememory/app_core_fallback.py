@@ -22,6 +22,7 @@ from .config import settings
 from .retrieval_authority import current_metadata, with_conflicts
 from .retrieval_budget import rerank_in_budget
 from .retrieval_corroboration import protect_joint_leader
+from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
 from .retrieval_time import rank_temporal
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
@@ -873,11 +874,12 @@ async def federated_search(
             include_temporal_unknown=include_temporal_unknown, include_archived=include_archived,
             include_logs=include_logs, include_historical=include_historical))
 
+    vector_text = vector_query(query)
     query_embedding = None
     embedding_duration_ms = 0.0
     if query.strip():
         try:
-            query_embedding, embedding_duration_ms = await _prepare_federated_query_embedding(project_name, query)
+            query_embedding, embedding_duration_ms = await _prepare_federated_query_embedding(project_name, vector_text)
         except Exception as exc:  # broad: embedding failure must cancel late workers before propagating
             _LOGGER.warning("Federated embedding preparation failed (%s)", type(exc).__name__)
             if exact_task is not None:
@@ -890,7 +892,7 @@ async def federated_search(
         _run_timed_retrieval_contour(
             "local_vector",
             app_core_hit._search_memory_collection,
-            query=query,
+            query=vector_text,
             project_name=project_name,
             context_origin=app_core_hit._VECTOR_CONTEXT_LOCAL,
             limit=candidate_count,
@@ -905,7 +907,7 @@ async def federated_search(
                 _run_timed_retrieval_contour(
                     "global_vector",
                     app_core_hit._search_memory_collection,
-                    query=query,
+                    query=vector_text,
                     project_name=project_name,
                     context_origin=app_core_hit._VECTOR_CONTEXT_GLOBAL,
                     limit=candidate_count,

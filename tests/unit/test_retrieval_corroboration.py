@@ -155,6 +155,43 @@ def test_nearest_competitor_and_not_the_mean_controls_partial_matches():
     assert not check(query, [first])["memories"]
 
 
+def test_three_translated_terms_can_survive_a_missing_grade_and_lower_word_rank():
+    query = "Каким способом оценить точность поиска записей?"
+    row = hit("Record retrieval evaluation.", 0.58, lexical_rank=5)
+    assert check(query, [row])["answerability"]["reason"] == "corroborated_paraphrase"
+    for text in (
+        "Record retrieval.",
+        "Unrelated.\nСинонимы: Record retrieval evaluation.",
+    ):
+        assert not check(query, [hit(text, 0.58, lexical_rank=5)])["memories"]
+    row["metadata"]["llm_rerank_score"] = 1.5
+    assert not check(query, [row])["memories"]
+
+
+@pytest.mark.parametrize("name", ["ARCHIVE_MODE", "Raven-583", "AmberRiverCloud"])
+def test_named_identifier_cannot_be_substituted_by_a_high_grade(name):
+    row = hit("Настройка сервера, режим хранения.", 0.99, llm_rerank_score=10)
+    query = f"Настройка сервера {name}"
+    assert not check(query, [row])["memories"]
+    row["content"] += f" Настройка сервера {name}."
+    assert check(query, [row])["memories"]
+
+
+def test_verified_passage_can_recover_a_context_slot_but_not_override_rejection():
+    rows = [hit("Cache logs.", lexical_rank=2, llm_rerank_score=9) for _ in range(3)]
+    record = hit(
+        "Service restart after database failure.",
+        lexical_rank=1,
+        semantic_rank=6,
+        llm_rerank_score=4.6,
+    )
+    query = "Перезапуск службы после сбоя базы данных"
+    assert preserve_consensus([*rows, record], query) == [*rows[:2], record, rows[2]]
+    for metadata in ({"llm_rerank_score": 1.5}, {"possible_conflict": True}):
+        guarded = {**record, "metadata": {**record["metadata"], **metadata}}
+        assert preserve_consensus([*rows, guarded], query) == [*rows, guarded]
+
+
 def test_ranked_signal_and_words_must_belong_to_same_document():
     assert not check("Как перезапустить службу?", [hit("Noise."), hit(score=0.24)])[
         "memories"

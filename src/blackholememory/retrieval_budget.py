@@ -74,7 +74,7 @@ async def rerank_in_budget(
             if scope.expired() or time.perf_counter() - begin > remaining:
                 record_rerank_outcome("timed_out", "deadline")
                 return hits
-            return preserve_consensus(result) if run.status == "completed" else hits
+            return preserve_consensus(result, query) if run.status == "completed" else hits
         except TimeoutError:
             record_rerank_outcome(
                 "timed_out", "deadline" if scope.expired() else "provider_timeout"

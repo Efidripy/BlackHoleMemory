@@ -1,4 +1,4 @@
-"""Bounded bilingual evidence for search. Never rewrite a query or a stored record."""
+"""Bounded bilingual evidence. Vector hints never become evidence of an answer."""
 
 from __future__ import annotations
 
@@ -57,11 +57,31 @@ _FAMILIES = (
     (
         "storage store stored storing",
         "хранилище хранение",
-        "хранилищ хранится хранятся храним хранить размещена расположена",
+        "хранилищ хранилища хранилищу хранилищем хранилищах хранит хранится хранятся храним хранить размещена расположена",
     ),
-    ("memory memories", "память", ""),
+    ("memory memories", "память воспоминание", ""),
     ("record records entry entries", "запись", "записей записи"),
-    ("search searching retrieval lookup find locate", "поиск", "найти искать ищет"),
+    (
+        "search searching retrieval lookup find locate",
+        "поиск выдача",
+        "найти искать ищет",
+    ),
+    (
+        "measure measured measurement evaluate evaluation eval assess assessment",
+        "оценка измерение замер",
+        "оценить оценивать измерить измерять замерить",
+    ),
+    ("accuracy precision", "точность", ""),
+    ("quality", "качество", ""),
+    ("projection projections", "проекция", ""),
+    ("relevance relevancy", "релевантность", ""),
+    ("confidence", "уверенность", ""),
+    ("result results", "результат", ""),
+    (
+        "hide hides hidden suppress suppressed withhold withheld",
+        "скрытие отсечение",
+        "скрыт скрыты скрыть скрывает скрываются скрывается отсекает отсеивать",
+    ),
     ("query queries request requests", "запрос", ""),
     ("response responses answer answers", "ответ", ""),
     ("index indexes indices indexing indexed", "индекс индексация", "индексировать"),
@@ -183,7 +203,7 @@ _STOP = set(
     "a an and the or how what why when where who which can could should do does did i "
     "to as in is are was were at on of by for with from after before this that "
     "как что почему где когда чем кто чего куда какой какая какое какие каков какого "
-    "каких каком которой чтобы можно нужно надо был была были было ли на при по "
+    "каких каком каким которой чтобы можно нужно надо был была были было ли на при по "
     "в и а но или во из к у для от со с о об через это после до такое его ее".split()
 )
 _GENERIC = {
@@ -210,7 +230,11 @@ _OPPOSITES = (
 )
 _TOKEN = re.compile(r"[\w]+(?:[-./][\w]+)*(?:\+\+|#)?")
 _CONTRACTION = re.compile(r"\b\w+n['’]t\b")
-_PART = re.compile(r"[.!?;](?:\s+|$)|\n+")
+# A separate named subject may introduce its own negation after a comma.
+# Do not carry that negation back into the previous assertion.
+_PART = re.compile(
+    r"[.!?;](?:\s+|$)|\n+|,\s+(?=[A-Z][\w-]{2,}\s+(?:не |does not |is not ))"
+)
 _APPENDIX = re.compile(r"(?im)^[ \t]*(?:вопросы|questions):")
 _BACKUP = re.compile(
     r"\bрезервн(?:ая|ой|ую|ые|ых|ыми|ым|ое|ого|ому|ом)\s+копи(?:я|ю|и|й|ями|ям|ях|ей|ровани(?:е|я|ю|и|ем))\b"
@@ -230,6 +254,7 @@ class LanguageMatch:
 
 def _words(text: str) -> list[str]:
     text = _CONTRACTION.sub("not", text.lower())
+    text = re.sub(r"\bкаким\s+способом\b", "как", text)
     text = _DB.sub("бд", _BACKUP.sub("бэкап", text))
     return [
         word.replace("ё", "е") if word.isalpha() else word
@@ -249,6 +274,29 @@ def is_language_term(word: str) -> bool:
     """Known translations and grammatical words are not names of products."""
     term = word.casefold()
     return term in _FORMS or term in _STOP or term in _GENERIC
+
+
+def vector_query(query: str) -> str:
+    """Disambiguate withheld search results, not hidden files or UI controls."""
+    if not query or len(query) > 384:
+        return query
+    words = _words(query)
+    if any(any(c.isdigit() or c in "_/" for c in w) for w in words):
+        return query
+    terms = _concepts(words).keys()
+    if (
+        "hide" in terms
+        and terms & {"search", "result", "response"}
+        and terms & {"confidence", "relevance", "answerability"}
+        and not terms & {"file", "folder", "screen"}
+    ):
+        hint = (
+            "поиск отказ от ответа уверенность answerability"
+            if re.search("[а-яё]", query, re.I)
+            else "search confidence abstention answerability"
+        )
+        return f"{query} {hint}"
+    return query
 
 
 def missing_setup_context(query: str, name: str, texts: list[str]) -> bool:

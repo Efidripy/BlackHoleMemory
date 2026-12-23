@@ -6,7 +6,37 @@ from copy import deepcopy
 
 import pytest
 
-from blackholememory.retrieval_language import compare_language, language_bonus
+from blackholememory.retrieval_language import (
+    compare_language,
+    language_bonus,
+    vector_query,
+)
+
+
+def test_search_visibility_hint_is_bounded_and_requires_both_topic_and_action():
+    for q in [
+        "Почему скрыты результаты низкой релевантности?",
+        "Why are low confidence results hidden?",
+    ]:
+        assert vector_query(q).startswith(q + " ")
+        assert "answerability" in vector_query(q)
+    for q in [
+        "Скрыть файл",
+        "Как оценить релевантность?",
+        "Hidden result revision 54ac0da",
+        "Hidden files in relevance search",
+        "hide confidence results " + "x" * 400,
+    ]:
+        assert vector_query(q) == q
+
+
+def test_negation_stays_with_its_own_named_subject():
+    assert compare_language(
+        "хранение памяти", "Atlas хранит память, Orion не используется."
+    ).supported
+    assert not compare_language(
+        "хранение памяти", "Atlas не хранит память, Orion используется."
+    ).safe
 
 
 @pytest.mark.parametrize(
