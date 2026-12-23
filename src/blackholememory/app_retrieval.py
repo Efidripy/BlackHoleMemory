@@ -392,7 +392,7 @@ async def bhm_search_advanced(request: MemoryAdvancedSearchRequest) -> dict:
     except Exception as exc:  # broad: fallback-grace boundary converts provider outages to response
         _LOGGER.warning("Advanced search failed (%s)", type(exc).__name__)
         if _is_fallback_grace_error(exc):
-            response = _fallback_grace_memories_response(
+            response = await _run_bounded_read("bhm.search.advanced.fallback", _fallback_grace_memories_response,
                 "bhm.search.advanced",
                 exc,
                 project=project_name,
@@ -437,6 +437,7 @@ async def bhm_search(request: MemoryAdvancedSearchRequest) -> dict:
             emit_memory_pulses=_emit_memory_pulses_from_mem0_items,
             is_fallback_grace_error=_is_fallback_grace_error,
             fallback_grace_memories_response=_fallback_grace_memories_response,
+            run_fallback_read=lambda fn, *a, **kw: _run_bounded_read("bhm.search.fallback", fn, *a, **kw),
             local_collection_name=local_collection_name,
             global_collection_name=global_collection_name,
             resolve_projects=_resolve_search_projects,

@@ -8,6 +8,7 @@ remain unchanged.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
@@ -18,15 +19,10 @@ from .retrieval_confidence import assess_answerability
 from .memory_search_compact import apply_abstain, finalize_search_response
 from .memory_search_multiproject import execute_multiproject_search
 from .retrieval_rank_tuning import search_include_global_enabled
+
+
 def read_only_side_effects() -> dict[str, Any]:
-    """Describe the storage contract for retrieval-only responses.
-
-    Retrieval may emit bounded in-process usefulness pulses, but it must not
-    write the SQLite authority or the rebuildable Qdrant projection.  Keep the
-    value as a factory so callers cannot accidentally share mutable response
-    state.
-    """
-
+    """Retrieval may emit local pulses but must not mutate SQLite or Qdrant."""
     return {
         "read_only": True,
         "sqlite_mutation": False,
@@ -51,6 +47,7 @@ class MemorySearchDependencies:
     global_collection_name: Callable[[], str]
     resolve_projects: Callable[[list[str] | None], Any] | None = None
     authorize_projects: Callable[[Any], Any] | None = None
+    run_fallback_read: Callable[..., Awaitable[dict]] = asyncio.to_thread
 
 
 class MemorySearchService:
@@ -229,7 +226,8 @@ class MemorySearchService:
         except Exception as exc:
             if not self._dependencies.is_fallback_grace_error(exc):
                 raise
-            response = self._dependencies.fallback_grace_memories_response(
+            response = await self._dependencies.run_fallback_read(
+                self._dependencies.fallback_grace_memories_response,
                 "bhm.search.federated",
                 exc,
                 project=project_name,

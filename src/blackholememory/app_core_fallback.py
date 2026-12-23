@@ -481,7 +481,7 @@ def _strict_retrieval_hits(
                 "event_role_version": record.get("event_role_version")
                 or authoritative_metadata.get("event_role_version")
                 or app_core.EVENT_ROLE_SCHEMA_VERSION,
-                "lifecycle": record.get("lifecycle") or authoritative_metadata.get("lifecycle"),
+                "lifecycle": app_core._memory_lifecycle(record),
                 "revision_id": record.get("revision_id") or authoritative_metadata.get("revision_id"),
                 "content_sha256": record.get("content_sha256")
                 or authoritative_metadata.get("content_sha256"),
@@ -934,13 +934,19 @@ async def federated_search(
     for context_origin, contour in zip(contours, results, strict=True):
         if contour.error is not None:
             errors.append(contour.error)
-            print(f"[WARN] BHM federated search {context_origin} contour failed: {contour.error}", flush=True)
+            _LOGGER.warning("Federated search %s failed: %s after %.0f ms",
+                            context_origin, type(contour.error).__name__, contour.duration_ms)
             continue
         if context_origin == app_core_hit._VECTOR_CONTEXT_LOCAL:
             local_hits = contour.result
         else:
             global_hits = contour.result
     if errors and not local_hits and not global_hits:
+        for task in (exact_task, alias_task):
+            if task is not None:
+                task.add_done_callback(_consume_late_read_worker)
+        if isinstance(errors[0], TimeoutError):
+            raise ResponseTimeout("vector retrieval contour timed out") from errors[0]
         raise errors[0]
 
     now = datetime.now(timezone.utc)

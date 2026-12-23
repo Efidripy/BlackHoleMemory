@@ -211,3 +211,27 @@ def test_sqlite_fallback_scores_actual_results_before_abstention():
     assert result["answerability"]["status"] == "weak"
     assert result["memories"][0]["id"] == "m-live"
     assert "weak_matches" not in result
+
+
+def test_provider_timeout_fallback_does_not_block_loop():
+    import threading
+    from dataclasses import replace
+
+    async def failing(*args, **kwargs):
+        raise TimeoutError("local contour timeout")
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        acknowledged = threading.Event()
+
+        def fallback(*args, **kwargs):
+            loop.call_soon_threadsafe(acknowledged.set)
+            assert acknowledged.wait(2)
+            return {"memories": [{"id": "m1", "content": "needle"}]}
+
+        dependencies = _service(federated_search=failing)._dependencies
+        service = MemorySearchService(replace(dependencies, fallback_grace_memories_response=fallback))
+        result = await service.execute(_request(abstain=True))
+        assert result["memories"][0]["id"] == "m1"
+
+    asyncio.run(exercise())

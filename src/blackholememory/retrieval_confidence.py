@@ -133,9 +133,13 @@ def assess_answerability(
     if not readable_query(query):
         return {"status": "none", "reason": "unreadable_query", "signals": signals}
     signals["open_temporal_conflict"] = evidence.conflicted
+    if evidence.missing_revision:
+        return {"status": "none", "reason": "revision_not_found", "signals": signals}
     if evidence.identifiers_match and evidence.top_overlap >= configured.confident_overlap:
         strong = top_score >= configured.confident_score
-        exact = exact_consensus(evidence, lexical_rank, semantic_rank, top_rerank, configured)
+        exact = configured.confident_score <= AnswerabilityThresholds.confident_score and exact_consensus(
+            evidence, lexical_rank, semantic_rank, top_rerank, configured.rerank_rescue_score
+        )
         if strong or exact:
             if evidence.conflicted:
                 return {"status": "weak", "reason": "open_temporal_conflict", "signals": signals}

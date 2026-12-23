@@ -195,6 +195,7 @@ def test_sqlite_supersedes_stale_vectors_and_rejects_revoked_graph_hits(
     )
     assert total == 1
     assert hits[0]["metadata"]["raw_title"] == "Current title"
+    assert hits[0]["metadata"]["lifecycle"] == "active"
     assert hits[0]["content"] == "corrected answer"
     # A conflict is a read-time qualification, never copied onto the memory.
     with sqlite3.connect(service.path) as connection:
@@ -238,3 +239,81 @@ def test_storage_lifecycle_cannot_be_overridden_by_active_payload(lifecycle):
     assert app_core_hit._memory_matches_filters(record, include_archived=True) == (
         lifecycle == "archived"
     )
+
+
+def test_abstain_rejects_another_revision_despite_perfect_model_grade():
+    from types import SimpleNamespace
+    from blackholememory.memory_search_compact import apply_abstain
+
+    hits = [_candidate("99dcfec 0123 журналы агента", score=0.99)]
+    result = assess_answerability(QUERY, hits, thresholds=POLICY)
+    assert result["reason"] == "revision_not_found"
+    assert (
+        apply_abstain(
+            {"memories": hits, "answerability": result}, SimpleNamespace(abstain=True)
+        )["memories"]
+        == []
+    )
+    assert (
+        assess_answerability(QUERY, hits + [_candidate()], thresholds=POLICY)["status"]
+        == "weak"
+    )
+
+
+def test_project_fallback_does_not_read_unrelated_projects_or_tombstones(
+    tmp_path, monkeypatch
+):
+    from blackholememory import app_retrieval_support
+
+    service = SQLiteMemoryService(tmp_path / "scoped.sqlite3", allow_create=True)
+    records = [
+        {
+            "source_id": key,
+            "project": project,
+            "content": "actual answer",
+            "memory_type": "fact",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+            "metadata": {},
+        }
+        for key, project in (
+            ("current", "blackholememory"),
+            ("alias", "BHM"),
+            ("other", "elsewhere"),
+            ("gone", "blackholememory"),
+        )
+    ]
+    service.upsert_records(records)
+    service.tombstone("gone", project="blackholememory")
+    monkeypatch.setattr(app_runtime, "_memory_service", lambda: service)
+    monkeypatch.setattr(
+        app_runtime, "_load_live_memories", lambda: pytest.fail("unscoped read")
+    )
+    monkeypatch.setattr(app_core_fallback, "_fallback_grace_meta", lambda *_: {})
+    response = app_retrieval_support._fallback_grace_memories_response(
+        "bhm.search.federated", TimeoutError(), project="blackholememory"
+    )
+    assert {item["id"] for item in response["memories"]} == {"current", "alias"}
+
+
+def test_vector_deadline_has_specific_stage_and_no_private_details(monkeypatch, caplog):
+    async def embedding(*args):
+        return [1.0], 0.0
+
+    def timed_out(**kwargs):
+        raise TimeoutError("private query text")
+
+    monkeypatch.setattr(
+        app_core_fallback, "_prepare_federated_query_embedding", embedding
+    )
+    monkeypatch.setattr(app_core_fallback, "exact_identifier_enabled", lambda: False)
+    monkeypatch.setattr(app_core_hit, "_search_memory_collection", timed_out)
+    with pytest.raises(app_runtime.ResponseTimeout) as caught:
+        asyncio.run(
+            app_core_fallback.federated_search(
+                "example", "blackholememory", include_global=False
+            )
+        )
+    assert app_core_fallback._fallback_grace_stage(caught.value) == "retrieval_contour"
+    assert "private query text" not in caplog.text
+    assert "TimeoutError" in caplog.text

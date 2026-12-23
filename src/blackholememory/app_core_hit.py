@@ -79,9 +79,10 @@ def _fallback_memory_records(
     valid_to: str | None = None,
     include_temporal_unknown: bool = False,
     freshness_days: int | None = None,
+    records: list[dict] | None = None,
 ) -> list[dict]:
     return [
-        item for item in rt._load_live_memories()
+        item for item in (rt._load_live_memories() if records is None else records)
         if _memory_matches_filters(
             item,
             project=project,

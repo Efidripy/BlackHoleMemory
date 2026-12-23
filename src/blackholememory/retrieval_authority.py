@@ -78,3 +78,14 @@ def current_metadata(hit: dict, record: dict) -> dict:
     if record.get("title"):
         metadata["raw_title"] = record["title"]
     return metadata
+
+
+def scoped_fallback_records(service: Any, aliases: set[str], include_archived: bool) -> list[dict]:
+    """Read only the requested project and its registered aliases during an outage."""
+    return [
+        record
+        for project in sorted(aliases)
+        for record in service.list_records(
+            project=project, include_archived=include_archived, include_storage_lifecycle=True
+        )
+    ]

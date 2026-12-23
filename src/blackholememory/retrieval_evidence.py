@@ -4,10 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
-
-if TYPE_CHECKING:
-    from .retrieval_confidence import AnswerabilityThresholds
+from typing import Any, Mapping
 
 _MIN_POOL_FOR_INFORMATIVE = 5
 _COMMON_TOKEN_SHARE = 0.5
@@ -100,6 +97,7 @@ class TextEvidence:
     pool_overlap: float
     identifiers_match: bool
     exact_anchor: bool
+    missing_revision: bool
     conflicted: bool
 
 
@@ -123,11 +121,19 @@ def assess_text(query: str, memories: list[dict]) -> TextEvidence:
     anchor = any(
         len(term) >= 6 and any(ch.isalpha() for ch in term) for term in identifiers
     )
+    # Do not let a high model grade substitute one revision for another.
+    # An explicit comparison may legitimately need two different records.
+    revisions = {
+        term
+        for term in identifiers
+        if re.fullmatch(r"[a-f0-9]{7,40}", term) and not term.isdecimal()
+    }
     return TextEvidence(
         len(informative & first) / len(informative) if informative else 0.0,
         len(informative & pool) / len(informative) if informative else 0.0,
         identifiers <= first,
         anchor and terms <= first,
+        bool(revisions) and not any(revisions & tokens for tokens in candidates),
         conflicted,
     )
 
@@ -137,15 +143,14 @@ def exact_consensus(
     lexical_rank: float | None,
     semantic_rank: float | None,
     grade: float | None,
-    thresholds: AnswerabilityThresholds,
+    minimum_grade: float,
 ) -> bool:
     return (
         evidence.exact_anchor
         and lexical_rank == semantic_rank == 1
         and grade is not None
-        and 0 < thresholds.rerank_rescue_score <= grade <= 10
+        and 0 < minimum_grade <= grade <= 10
         and grade >= 9
-        and thresholds.confident_score <= type(thresholds).confident_score
     )
 
 
