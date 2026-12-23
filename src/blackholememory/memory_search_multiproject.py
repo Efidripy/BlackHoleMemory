@@ -71,8 +71,12 @@ def resolve_retrieval_projects(
                 try:
                     if count_fn(project=project_str, include_archived=False) <= 0:
                         continue
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOGGER.warning(
+                        "multiproject candidate count failed for project=%s: %s",
+                        project_str,
+                        type(exc).__name__,
+                    )
             projects.append(project_str)
         principal = configured_caller_principal()
         if principal is not None and not principal.all_projects:

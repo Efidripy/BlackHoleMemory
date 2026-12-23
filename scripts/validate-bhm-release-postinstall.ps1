@@ -13,7 +13,10 @@ param(
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $workspaceRoot = Split-Path -Parent (Split-Path -Parent $repoRoot)
-if ([string]::IsNullOrWhiteSpace($ReleaseArchive)) { $ReleaseArchive = Join-Path $workspaceRoot 'workspace\local\tmp\bhm-releases\BHM-Release-v1.7.0.zip' }
+$versionManifestPath = Join-Path $repoRoot 'config\version-manifest.json'
+$currentReleaseVersion = ([string](Get-Content -LiteralPath $versionManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json).release_version).Trim()
+if ([string]::IsNullOrWhiteSpace($currentReleaseVersion)) { throw "Current release version is missing from $versionManifestPath" }
+if ([string]::IsNullOrWhiteSpace($ReleaseArchive)) { $ReleaseArchive = Join-Path $workspaceRoot "workspace\local\tmp\bhm-releases\BHM-Release-v$currentReleaseVersion.zip" }
 . (Join-Path $repoRoot 'scripts\runtime-endpoints.ps1')
 if ([string]::IsNullOrWhiteSpace($BaseUrl)) { $BaseUrl = Get-BhmRuntimeEndpoint -Name 'bhm_api' -RepoRoot $repoRoot }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -101,7 +104,7 @@ function Invoke-TrustVerification {
         [Parameter(Mandatory = $true)][string]$Script,
         [Parameter(Mandatory = $true)][string]$Archive
     )
-    $output = @(& $Python $Script --archive (Resolve-Path -LiteralPath $Archive).Path --expected-version "v1.7.1" 2>&1)
+    $output = @(& $Python $Script --archive (Resolve-Path -LiteralPath $Archive).Path --expected-version "v$currentReleaseVersion" 2>&1)
     if ($LASTEXITCODE -ne 0) {
         throw "Release trust verifier failed: $($output -join [Environment]::NewLine)"
     }
@@ -207,10 +210,14 @@ if ($Action -eq "rollback-plan") {
         manifest = [pscustomobject]@{ release = $manifest.release_version; version = $versionManifest.release_version; p9_scripts_missing_from_frozen_archive = $p9Missing }
         trust = $trust
         runtime = $runtime
-        note = "Post-install runtime probe targets the supplied BaseUrl; P9 scripts are recorded as next-release additions when absent from the frozen v1.7.0 archive."
+        note = "Post-install runtime probe targets the supplied BaseUrl; release identity is resolved from the current version manifest."
     }
 }
 
-$result | ConvertTo-Json -Depth 12
+if ($AsJson) {
+    $result | ConvertTo-Json -Depth 12 -Compress
+} else {
+    $result | ConvertTo-Json -Depth 12
+}
 if ($result.ok) { exit 0 }
 exit 1

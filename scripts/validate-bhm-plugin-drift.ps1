@@ -54,6 +54,20 @@ function Get-TargetDefinition {
     return $definition
 }
 
+function Expand-TargetValue {
+    param([Parameter(Mandatory = $true)][string]$Value)
+
+    return $Value.Replace('<workspace-root>', $WorkspaceRoot).Replace('<user-profile>', $UserProfileRoot).Replace('<version>', [string]$sourceManifest.version)
+}
+
+function Resolve-TargetRoot {
+    param([Parameter(Mandatory = $true)][object]$Target)
+
+    $expanded = Expand-TargetValue -Value ([string]$Target.root)
+    if ([IO.Path]::IsPathRooted($expanded)) { return $expanded }
+    return (Join-Path $WorkspaceRoot $expanded)
+}
+
 function Compare-Target {
     param(
         [string]$Id,
@@ -149,11 +163,13 @@ function Compare-Marketplace {
 $workspaceTarget = Get-TargetDefinition -Id "workspace-marketplace"
 $localTarget = Get-TargetDefinition -Id "codex-local"
 $cacheTarget = Get-TargetDefinition -Id "codex-cache"
-$workspaceRootConfigured = Join-Path $WorkspaceRoot ([string]$workspaceTarget.root)
-$workspacePlugin = Join-Path $workspaceRootConfigured ([string]$workspaceTarget.plugin_path)
-$workspaceMarketplace = Join-Path $workspaceRootConfigured ([string]$workspaceTarget.marketplace_path)
-$localPlugin = Join-Path $UserProfileRoot (Join-Path ".codex\plugins\local" ([string]$localTarget.plugin_path))
-$cachePlugin = Join-Path $UserProfileRoot ".codex\plugins\cache\bhm-marketplace\bhm-codex-connector\$([string]$sourceManifest.version)"
+$workspaceRootConfigured = Resolve-TargetRoot -Target $workspaceTarget
+$workspacePlugin = Join-Path $workspaceRootConfigured (Expand-TargetValue -Value ([string]$workspaceTarget.plugin_path))
+$workspaceMarketplace = Join-Path $workspaceRootConfigured (Expand-TargetValue -Value ([string]$workspaceTarget.marketplace_path))
+$localRootConfigured = Resolve-TargetRoot -Target $localTarget
+$localPlugin = Join-Path $localRootConfigured (Expand-TargetValue -Value ([string]$localTarget.plugin_path))
+$cacheRootConfigured = Resolve-TargetRoot -Target $cacheTarget
+$cachePlugin = Join-Path $cacheRootConfigured (Expand-TargetValue -Value ([string]$cacheTarget.plugin_path))
 
 $sourceInventory = Get-Inventory -Root $sourceRoot
 $targets = @(
@@ -179,7 +195,7 @@ $result = [ordered]@{
 }
 
 if ($AsJson) {
-    $result | ConvertTo-Json -Depth 20
+    $result | ConvertTo-Json -Depth 20 -Compress
 } else {
     $result | ConvertTo-Json -Depth 20
 }

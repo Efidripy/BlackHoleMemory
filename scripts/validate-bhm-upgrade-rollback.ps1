@@ -3,6 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$ToArchive,
     [string]$PythonPath = "",
     [string]$QdrantCatalogUrl = '',
+    [string]$ExpectedFromVersion = '',
+    [string]$ExpectedToVersion = '',
     [switch]$KeepWorkdir,
     [switch]$AsJson
 )
@@ -127,11 +129,16 @@ try {
     $toHash = Verify-ArchiveHash -Path $toPath
     $fromManifest = Get-ArchiveManifest -Path $fromPath
     $toManifest = Get-ArchiveManifest -Path $toPath
-    if ($fromManifest.release_version.ToString() -ne "1.7.0") {
-        throw "From archive must be v1.7.0, got $($fromManifest.release_version)"
+    $fromVersion = $fromManifest.release_version.ToString()
+    $toVersion = $toManifest.release_version.ToString()
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedFromVersion) -and $fromVersion -ne $ExpectedFromVersion.TrimStart('v')) {
+        throw "From archive version mismatch: expected $ExpectedFromVersion, got $fromVersion"
     }
-    if ($toManifest.release_version.ToString() -ne "1.8.0") {
-        throw "To archive must be v1.8.0, got $($toManifest.release_version)"
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedToVersion) -and $toVersion -ne $ExpectedToVersion.TrimStart('v')) {
+        throw "To archive version mismatch: expected $ExpectedToVersion, got $toVersion"
+    }
+    if ($fromVersion -eq $toVersion) {
+        throw "From and To archives must have different release versions"
     }
 
     $fromBundle = Extract-Bundle -Archive $fromPath -Destination $fromExtract
@@ -182,10 +189,10 @@ try {
     $stateAfterRollback = Get-TreeDigest -Root $runtimeRoot
     $rollbackStatePreserved = $stateBefore -eq $stateAfterRollback
     $rollbackSourceMatchesFrozen = -not (Test-Path -LiteralPath (Join-Path $installRoot "src"))
-    $rollbackOk = $failureDetected -and $rollbackVersion -eq "1.7.0" -and $rollbackStatePreserved -and $rollbackSourceMatchesFrozen
+    $rollbackOk = $failureDetected -and $rollbackVersion -eq $fromVersion -and $rollbackStatePreserved -and $rollbackSourceMatchesFrozen
 
     $result = [pscustomobject]@{
-        ok = ($fromHash -and $toHash -and $upgradeVersion -eq "1.8.0" -and $upgradeSourceComplete -and $upgradeStatePreserved -and $rollbackOk)
+        ok = ($fromHash -and $toHash -and $upgradeVersion -eq $toVersion -and $upgradeSourceComplete -and $upgradeStatePreserved -and $rollbackOk)
         workdir = $workRoot
         from_archive = [pscustomobject]@{ path = $fromPath; version = $fromManifest.release_version; sha256 = $fromHash }
         to_archive = [pscustomobject]@{ path = $toPath; version = $toManifest.release_version; sha256 = $toHash }
@@ -205,6 +212,10 @@ try {
 if ($null -eq $result) {
     throw "Upgrade/rollback drill produced no result."
 }
-$result | ConvertTo-Json -Depth 12
+if ($AsJson) {
+    $result | ConvertTo-Json -Depth 12 -Compress
+} else {
+    $result | ConvertTo-Json -Depth 12
+}
 if ($result.ok) { exit 0 }
 exit 1

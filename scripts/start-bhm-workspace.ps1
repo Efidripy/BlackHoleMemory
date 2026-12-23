@@ -171,12 +171,23 @@ foreach ($logPath in @($stdoutLog, $stderrLog, $qdrantStdoutLog, $qdrantStderrLo
   }
 }
 
-Start-DetachedPowerShell `
-  -ScriptPath $startScript `
-  -ExtraArguments @("-NoWait") `
-  -StdoutLog $stdoutLog `
-  -StderrLog $stderrLog `
-  -WorkingDirectory $repoRoot
+if ($NoWait) {
+  Start-DetachedPowerShell `
+    -ScriptPath $startScript `
+    -ExtraArguments @("-NoWait") `
+    -StdoutLog $stdoutLog `
+    -StderrLog $stderrLog `
+    -WorkingDirectory $repoRoot
 
-Write-Output "[SUCCESS] BHM Core spawned in background. Track initialization live via $bhmBaseUrl/"
+  Write-Output "[SUCCESS] BHM Core spawned in background. Track initialization live via $bhmBaseUrl/"
+  exit 0
+}
+
+# The default path owns the bounded readiness wait.  ``-NoWait`` remains the
+# explicit background contract for desktop callers that already manage their
+# own polling and timeout.
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startScript
+if ($LASTEXITCODE -ne 0) {
+  throw "Authoritative BHM startup failed with exit code $LASTEXITCODE. See $stdoutLog and $stderrLog."
+}
 exit 0

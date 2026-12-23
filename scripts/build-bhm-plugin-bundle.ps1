@@ -47,6 +47,20 @@ if ($version -ne [string]$versionManifest.components.plugin) {
 $timestamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
 $backupRoot = Join-Path $WorkspaceRoot "workspace\runtime\logs\plugin-bundles\backups\$timestamp"
 
+function Expand-TargetValue {
+    param([Parameter(Mandatory = $true)][string]$Value)
+
+    return $Value.Replace('<workspace-root>', $WorkspaceRoot).Replace('<user-profile>', $UserProfileRoot).Replace('<version>', $version)
+}
+
+function Resolve-TargetRoot {
+    param([Parameter(Mandatory = $true)][object]$Target)
+
+    $expanded = Expand-TargetValue -Value ([string]$Target.root)
+    if ([IO.Path]::IsPathRooted($expanded)) { return $expanded }
+    return (Join-Path $WorkspaceRoot $expanded)
+}
+
 function Get-TargetDefinitions {
     param([string]$SelectedTarget)
 
@@ -54,11 +68,12 @@ function Get-TargetDefinitions {
     if ($SelectedTarget -in @("workspace-marketplace", "all")) {
         $workspaceTarget = $sourceConfig.generated_targets | Where-Object { $_.id -eq "workspace-marketplace" }
         if ($null -eq $workspaceTarget) { throw "workspace-marketplace target is missing from plugin-source.json" }
+        $workspaceRoot = Resolve-TargetRoot -Target $workspaceTarget
         $definitions += [ordered]@{
             id = "workspace-marketplace"
-            root = Join-Path $WorkspaceRoot ([string]$workspaceTarget.root)
-            plugin_path = Join-Path (Join-Path $WorkspaceRoot ([string]$workspaceTarget.root)) ([string]$workspaceTarget.plugin_path)
-            marketplace_path = Join-Path (Join-Path $WorkspaceRoot ([string]$workspaceTarget.root)) ([string]$workspaceTarget.marketplace_path)
+            root = $workspaceRoot
+            plugin_path = Join-Path $workspaceRoot (Expand-TargetValue -Value ([string]$workspaceTarget.plugin_path))
+            marketplace_path = Join-Path $workspaceRoot (Expand-TargetValue -Value ([string]$workspaceTarget.marketplace_path))
         }
     }
     if ($SelectedTarget -in @("codex-local", "all")) {
@@ -67,10 +82,11 @@ function Get-TargetDefinitions {
         }
         $localTarget = $sourceConfig.generated_targets | Where-Object { $_.id -eq "codex-local" }
         if ($null -eq $localTarget) { throw "codex-local target is missing from plugin-source.json" }
+        $localRoot = Resolve-TargetRoot -Target $localTarget
         $definitions += [ordered]@{
             id = "codex-local"
-            root = Join-Path $UserProfileRoot ".codex\plugins\local"
-            plugin_path = Join-Path $UserProfileRoot (Join-Path ".codex\plugins\local" ([string]$localTarget.plugin_path))
+            root = $localRoot
+            plugin_path = Join-Path $localRoot (Expand-TargetValue -Value ([string]$localTarget.plugin_path))
             marketplace_path = $null
         }
     }
@@ -80,11 +96,11 @@ function Get-TargetDefinitions {
         }
         $cacheTarget = $sourceConfig.generated_targets | Where-Object { $_.id -eq "codex-cache" }
         if ($null -eq $cacheTarget) { throw "codex-cache target is missing from plugin-source.json" }
-        $cacheRoot = Join-Path $UserProfileRoot ".codex\plugins\cache\bhm-marketplace\bhm-codex-connector\$version"
+        $cacheRoot = Resolve-TargetRoot -Target $cacheTarget
         $definitions += [ordered]@{
             id = "codex-cache"
             root = $cacheRoot
-            plugin_path = $cacheRoot
+            plugin_path = Join-Path $cacheRoot (Expand-TargetValue -Value ([string]$cacheTarget.plugin_path))
             marketplace_path = $null
         }
     }
@@ -200,7 +216,7 @@ $result = [ordered]@{
 }
 
 if ($AsJson) {
-    $result | ConvertTo-Json -Depth 20
+    $result | ConvertTo-Json -Depth 20 -Compress
     exit 0
 }
 

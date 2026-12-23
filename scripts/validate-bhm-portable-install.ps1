@@ -296,6 +296,10 @@ if ($cleanupError) {
 if ($null -eq $result) {
     throw "Portable install validator produced no result."
 }
-$result | ConvertTo-Json -Depth 12
+if ($AsJson) {
+    $result | ConvertTo-Json -Depth 12 -Compress
+} else {
+    $result | ConvertTo-Json -Depth 12
+}
 if ($result.ok) { exit 0 }
 exit 1

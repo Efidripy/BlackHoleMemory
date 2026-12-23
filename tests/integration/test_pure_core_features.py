@@ -3707,7 +3707,7 @@ def test_live_search_api_fallback_success(monkeypatch):
         async def __aexit__(self, exc_type, exc, traceback):
             return False
 
-        async def post(self, url: str, json: dict, headers: dict):
+        async def post(self, url: str, json: dict, headers: dict, timeout: float | None = None):
             self.calls.append({"url": url, "json": json, "headers": headers})
             return FakeResponse()
 
@@ -4255,10 +4255,11 @@ def test_speculative_rag_prompt_injection(monkeypatch):
             }
 
     class FakeAsyncClient:
-        async def post(self, url: str, json: dict, headers: dict):
+        async def post(self, url: str, json: dict, headers: dict, timeout: float | None = None):
             captured["url"] = url
             captured["payload"] = json
             captured["headers"] = headers
+            captured["timeout"] = timeout
             return FakeResponse()
 
     monkeypatch.setattr(developer_agent, "_SPECULATIVE_RAG_SEARCH_PROVIDER", fake_search)
@@ -4269,6 +4270,7 @@ def test_speculative_rag_prompt_injection(monkeypatch):
             [{"role": "system", "content": "System base"}, {"role": "user", "content": "Fix it"}],
             temperature=0.1,
             client=FakeAsyncClient(),
+            headers={"X-BHM-Test": "forwarded"},
             speculative_state={"current_plan": "fix uvicorn startup", "project": "BlackHoleMemory"},
         )
     )
@@ -4277,6 +4279,8 @@ def test_speculative_rag_prompt_injection(monkeypatch):
     assert content == "generated answer"
     assert tokens["total"] == 10
     assert captured["payload"]["model"] == "test-model"
+    assert captured["timeout"] == 5
+    assert captured["headers"]["X-BHM-Test"] == "forwarded"
     assert developer_agent.PROACTIVE_MEMORY_INJECTION_HEADER in system_content
     assert "Uvicorn startup requires stable lifespan setup" in system_content
 
@@ -4720,7 +4724,7 @@ def test_swarm_vision_api_fallback(monkeypatch, tmp_path):
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-        async def post(self, url: str, json: dict, headers: dict):
+        async def post(self, url: str, json: dict, headers: dict, timeout: float | None = None):
             captured["url"] = url
             captured["payload"] = json
             captured["headers"] = headers

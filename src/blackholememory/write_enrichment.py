@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import threading
 import time
@@ -32,6 +33,7 @@ _SYSTEM_PROMPT = (
 _thread_hook: Callable[[threading.Thread], Any] | None = None
 _thread_count: int = 0
 _last_thread: threading.Thread | None = None
+_LOGGER = logging.getLogger(__name__)
 
 
 def get_last_thread() -> threading.Thread | None:
@@ -152,7 +154,8 @@ def _generate_questions(title: str, content: str, *, paid: bool) -> list[str]:
                 raise ValueError("paid ECPA returned an unexpected model")
             questions = _parse_questions(payload)
         ok = True
-    except Exception:
+    except Exception as exc:
+        _LOGGER.warning("doc2query generation failed paid=%s: %s", paid, type(exc).__name__)
         if paid:
             record_call("doc2query", False, (time.perf_counter() - started) * 1000.0)
             recorded = True
@@ -222,8 +225,10 @@ def schedule_live_enrichment(
 
                         target_upsert = rt._memory_service().upsert_records
                     target_upsert(updated_records)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Enrichment is optional and remains fail-closed, but a
+                # background failure must remain diagnosable in the API log.
+                _LOGGER.warning("background doc2query enrichment failed: %s", type(exc).__name__)
 
         thread = threading.Thread(
             target=_worker,
@@ -236,11 +241,12 @@ def schedule_live_enrichment(
         if callable(hook):
             try:
                 hook(thread)
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOGGER.warning("doc2query thread hook failed: %s", type(exc).__name__)
         thread.start()
         return thread
-    except Exception:
+    except Exception as exc:
+        _LOGGER.warning("doc2query enrichment scheduling failed: %s", type(exc).__name__)
         return None
 
 

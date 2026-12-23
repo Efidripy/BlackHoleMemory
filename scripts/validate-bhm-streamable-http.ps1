@@ -108,7 +108,7 @@ $result = [ordered]@{
   writes_live_state = $false
   rollback = 'source/package backup retained; no stdio runtime rollback'
 }
-if ($AsJson) { $result | ConvertTo-Json -Depth 12; if ($result.ok) { exit 0 }; exit 1 }
+if ($AsJson) { $result | ConvertTo-Json -Depth 12 -Compress; if ($result.ok) { exit 0 }; exit 1 }
 $result | ConvertTo-Json -Depth 12
 if ($result.ok) { exit 0 }
 exit 1

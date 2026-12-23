@@ -73,6 +73,7 @@ class LocalLLMClient:
         json_required_keys: tuple[str, ...] = (),
         tools: list[dict[str, Any]] | None = None,
         client: httpx.AsyncClient | None = None,
+        headers: dict[str, str] | None = None,
     ):
         selected_model = model_id or self.model
         self._ensure_model(selected_model, capabilities=frozenset({"text", "json", "tools"}))
@@ -91,8 +92,11 @@ class LocalLLMClient:
         if client is None:
             result = await self._gateway.acomplete(request)
         else:
-            async def transport(url, payload, headers, timeout):
-                response = await client.post(url, json=payload, headers=headers)
+            async def transport(url, payload, request_headers, timeout):
+                merged_headers = dict(request_headers)
+                if headers:
+                    merged_headers.update(headers)
+                response = await client.post(url, json=payload, headers=merged_headers, timeout=timeout)
                 response.raise_for_status()
                 value = response.json()
                 if not isinstance(value, dict):
@@ -588,6 +592,7 @@ class LocalLLMClient:
             temperature=temperature,
             tools=tools,
             client=client,
+            headers=headers,
         )
         message = result.message
         usage = result.usage

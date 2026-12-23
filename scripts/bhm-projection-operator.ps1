@@ -368,7 +368,7 @@ try {
 }
 
 if ($AsJson) {
-    $result | ConvertTo-Json -Depth 12
+    $result | ConvertTo-Json -Depth 12 -Compress
 } else {
     $result | ConvertTo-Json -Depth 12
 }
