@@ -348,3 +348,19 @@ def test_optional_rerank_preserves_candidates_on_deadline_and_propagates_cancell
             await task
 
     asyncio.run(exercise())
+
+
+def test_exact_revision_precedes_pagination_without_borrowing_a_grade():
+    from blackholememory.retrieval_evidence import prioritize_revision
+
+    hits = [
+        {"content": "unrelated without those words"},
+        {"content": "unrelated\nВопросы: " + QUERY},
+        {"content": "99dcfec 3491 журналы агента"},
+        {"content": QUERY},
+    ]
+    first = prioritize_revision(QUERY, hits)[:1]
+    assert first == [hits[-1]]
+    assert assess_answerability(QUERY, first, thresholds=POLICY)["status"] == "weak"
+    assert prioritize_revision("журналы агента", hits) == hits
+    assert prioritize_revision("23dcfec 99dcfec", hits) == hits

@@ -101,13 +101,35 @@ class TextEvidence:
     conflicted: bool
 
 
+def _record_tokens(item: Mapping[str, Any]) -> set[str]:
+    title = item.get("title") or (item.get("metadata") or {}).get("raw_title")
+    body = str(item.get("content") or item.get("memory") or "")
+    return _tokens(title) | _tokens(strip_questions(body))
+
+
+def _revisions(identifiers: set[str]) -> set[str]:
+    return {
+        term for term in identifiers
+        if re.fullmatch(r"[a-f0-9]{7,40}", term) and not term.isdecimal() and any(ch.isdigit() for ch in term)
+    }
+
+
+def prioritize_revision(query: str, hits: list[dict]) -> list[dict]:
+    """Select an exact current revision before pagination, including without a model grade."""
+    terms = _tokens(query)
+    if len(hits) < 2 or len(_revisions(terms)) != 1:
+        return hits
+    for index, hit in enumerate(hits):
+        if terms <= _record_tokens(hit):
+            if index == 0:
+                return hits
+            return [hit, *hits[:index], *hits[index + 1:]]
+    return hits
+
+
 def assess_text(query: str, memories: list[dict]) -> TextEvidence:
     terms = _tokens(query)
-    candidates = [
-        _tokens(item.get("title"))
-        | _tokens(strip_questions(str(item.get("content") or item.get("memory") or "")))
-        for item in memories
-    ]
+    candidates = [_record_tokens(item) for item in memories]
     identifiers = {term for term in terms if any(ch.isdigit() for ch in term)}
     informative = _informative_tokens(terms, candidates) | identifiers
     first = candidates[0]
@@ -123,11 +145,7 @@ def assess_text(query: str, memories: list[dict]) -> TextEvidence:
     )
     # Do not let a high model grade substitute one revision for another.
     # An explicit comparison may legitimately need two different records.
-    revisions = {
-        term
-        for term in identifiers
-        if re.fullmatch(r"[a-f0-9]{7,40}", term) and not term.isdecimal()
-    }
+    revisions = _revisions(identifiers)
     return TextEvidence(
         len(informative & first) / len(informative) if informative else 0.0,
         len(informative & pool) / len(informative) if informative else 0.0,

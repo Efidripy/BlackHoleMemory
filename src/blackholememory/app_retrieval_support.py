@@ -15,6 +15,7 @@ from .context_tier_promotion import (
     ContextTierPromotionStale, rollback_tier_promotion, runtime_enabled as context_tier_promotion_enabled,
 )
 from .retrieval_authority import scoped_fallback_records, with_conflicts
+from .retrieval_evidence import prioritize_revision
 from .feedback_consolidation import FeedbackConsolidationError, build_feedback_consolidation_preview
 from .memory_service import MemoryServiceNotReady
 from .utility_feedback import UtilityEvent
@@ -148,7 +149,7 @@ def _fallback_grace_memories_response(
         include_temporal_unknown=include_temporal_unknown,
         freshness_days=freshness_days,
     )
-    items = _fallback_rank_records(query, items)
+    items = prioritize_revision(query, _fallback_rank_records(query, items))
     total = len(items)
     start = max(offset, 0)
     capped_limit = max(min(limit, 200), 1)
