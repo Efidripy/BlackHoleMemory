@@ -162,7 +162,7 @@ class MemoryAdvancedSearchRequest(BaseModel):
     files: list[str] | None = None
     include_archived: bool = False
     include_logs: bool = False
-    include_historical: bool = False
+    include_historical: bool | None = None
     # Read-only freshness window based on the authoritative updated_at field.
     freshness_days: int | None = Field(default=None, ge=1, le=3650)
     history_scope: Literal["current", "recent", "all"] | None = None

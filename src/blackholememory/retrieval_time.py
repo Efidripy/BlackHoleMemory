@@ -34,6 +34,18 @@ _MONTH_NUMBERS = {
     name: i for i, words in enumerate(_MONTHS, 1) for name in words.split()
 }
 _MONTH = "|".join(_MONTH_NUMBERS)
+_IN_MONTH = "январе феврале марте апреле мае июне июле августе сентябре октябре ноябре декабре".split()
+
+
+def report_months(title: str) -> set[str]:
+    """Month labels from dates explicitly mentioned in a record title."""
+    return {
+        token
+        for day in _dates(title[:400])
+        for token in (*_MONTHS[day.month - 1].split(), _IN_MONTH[day.month - 1])
+    }
+
+
 _NAMED_DAY = re.compile(
     rf"\b(?:(?P<day>\d{{1,2}}) (?P<month>{_MONTH})|(?P<month_us>{_MONTH}) (?P<day_us>\d{{1,2}}),?) (?P<year>\d{{4}})\b"
 )
@@ -316,6 +328,13 @@ def _match(
     elif intent.intent == "past" and past:
         basis = "historical_statement"
     elif (
+        intent.intent == "past"
+        and overlap >= 3
+        and intent.topics & report_months(str(title))
+        and re.search(r"(?im)^(?:done|решение|decision|итог):\s*\S", content)
+    ):
+        basis, stamp = "date_mention", None
+    elif (
         intent.intent in {"reason", "transition", "comparison"}
         and transition
         and not markers
@@ -373,7 +392,9 @@ def _choose(intent: TimeIntent, matches: list[_Match]) -> list[_Match]:
         return [max(matches, key=score)]
     if intent.intent == "past":
         explicit = [
-            m for m in matches if m.basis in {"valid_to", "historical_statement"}
+            m
+            for m in matches
+            if m.basis in {"valid_to", "historical_statement", "date_mention"}
         ]
         if explicit:
             return [max(explicit, key=score)]

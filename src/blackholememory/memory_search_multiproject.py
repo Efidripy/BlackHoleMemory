@@ -14,7 +14,8 @@ from fastapi import HTTPException
 from .caller_auth import authorize_projects, configured_caller_principal
 from . import llm_rerank
 from .memory_search_compact import apply_abstain, finalize_search_response
-from .retrieval_time import assess_time, rank_temporal, time_query
+from .retrieval_policy import evaluate, order_results
+from .retrieval_time import time_query
 from .retrieval_budget import rerank_in_budget
 from .retrieval_evidence import prioritize_revision
 
@@ -279,8 +280,8 @@ async def execute_multiproject_search(
     except Exception as exc:  # reranking is optional and must not lose retrieval results
         _LOGGER.warning("multiproject rerank failed (%s)", type(exc).__name__)
     memories = prioritize_revision(request.query, memories)
-    response["memories"] = rank_temporal(time_query(request), memories)[: response["limit"]]
-    response["answerability"] = assess_time(request, response["memories"])
+    response["memories"] = order_results(time_query(request), memories, history=history.include_historical)[: response["limit"]]
+    response["answerability"] = evaluate(request, response["memories"])
     response["side_effects"] = read_only_side_effects()
     response["retrieval"] = {"mode": "multiproject", "include_global": False}
     return finalize_search_response(apply_abstain(response, request), request)
@@ -288,7 +289,6 @@ async def execute_multiproject_search(
 
 __all__ = [
     "authorize_search_projects", "execute_multiproject_search",
-    "multiproject_search",
-    "read_only_side_effects",
+    "multiproject_search", "read_only_side_effects",
     "resolve_retrieval_projects",
 ]

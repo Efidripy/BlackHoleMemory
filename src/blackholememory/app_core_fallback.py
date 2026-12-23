@@ -24,7 +24,7 @@ from .retrieval_budget import rerank_in_budget
 from .retrieval_corroboration import protect_joint_leader
 from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
-from .retrieval_time import rank_temporal
+from .retrieval_policy import complement, order_results
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache, embedding_cache_key, embed_query_with_cache
 from .mem0_adapter import get_project_mem0_memory, storage_runtime_state
@@ -1009,7 +1009,6 @@ async def federated_search(
         )
     ranked_hits = retrieval_lessons.promote(ranked_hits, project_name, lesson)
     ranked_hits = cap_checkpoints_in_top(prioritize_revision(query, demote_near_duplicates(ranked_hits)))
-    total = len(ranked_hits)
     trace_contours = [*results]
     if exact_contour is not None:
         trace_contours.append(exact_contour)
@@ -1020,10 +1019,12 @@ async def federated_search(
         if title:
             hit["title"] = hit["metadata"]["raw_title"] = title
     if not temporal_filter_requested:
-        ranked_hits = rank_temporal(query, ranked_hits, hydrated=True)
+        if include_rerank:
+            ranked_hits = await complement(query, project_name, ranked_hits, filters, federated_search, started)
+        ranked_hits = order_results(query, ranked_hits, history=include_historical, hydrated=True)
     return FederatedSearchOutcome(
         hits=ranked_hits[page_offset : page_offset + page_limit],
-        total=total,
+        total=len(ranked_hits),
         contour_trace=_federated_contour_trace(
             started=started,
             embedding_duration_ms=embedding_duration_ms,

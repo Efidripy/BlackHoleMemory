@@ -6,7 +6,7 @@ import sqlite3
 from typing import Any
 
 from .knowledge_review import review_knowledge, search_view
-from .retrieval_time import rank_temporal
+from .retrieval_policy import order_results
 
 
 def open_conflicts(
@@ -141,12 +141,12 @@ def search_window(
             current = promote(
                 current, project, lookup(settings.runtime_dir, project, query)
             )
-        return rank_temporal(query, current)[start:end], len(current)
+        return order_results(query, current)[start:end], len(current)
     # Apply temporal ordering before pagination and keep provenance after the
     # authority pass strips any untrusted stored markers.
     if query:
         head = with_conflicts(service_factory(), project, records[:200])
-        ordered = rank_temporal(query, head)
+        ordered = order_results(query, head, history=not review)
         page = ordered[start:end]
         if end > len(head):
             tail = records[max(start, len(head)) : end]

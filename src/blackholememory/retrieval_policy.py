@@ -1,0 +1,217 @@
+"""Plan a single authorized search and distinguish recall from completeness."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from typing import Any
+
+from .retrieval_scope import resolve_history_scope
+from .retrieval_time import assess_time, rank_temporal
+from .retrieval_parts import assess_parts, rank_parts, split_parts
+from .retrieval_history_noise import knowledge_first
+from .retrieval_supporting import supporting_answer
+
+_LOG = logging.getLogger(__name__)
+
+
+_PAST = re.compile(
+    r"\b(?:ранее|раньше|тогда|изначально|прежде|в прошлом|истори(?:я|ю|и) (?:решений|изменений|проекта)|"
+    r"как было|что было|до перехода|предыдущ(?:ая|его|ей|ую|ий|ем)|"
+    r"previously|formerly|originally|back then|in the past|what was|how did|historical decisions?)\b"
+)
+_EVENT = re.compile(
+    r"\b(?:почему|зачем|когда|как|чем|что|како\w+|каки\w+|какую|где|why|when|what|how|which|where)\b"
+)
+_ACTION = re.compile(
+    r"\b(?:решили|сделали|заменили|добавили|меняли|переименовали|изменил\w*|выбрали|"
+    r"отказались|перешли|ввели|исправили|объединили|реализовали|закрепили|утвердили|"
+    r"был[аои]?|работал[аои]?|использовал\w*|сохранили|потребовал\w*|понадобил\w*|"
+    r"проверял\w*|устранили|выпустили|оставили|выяснили|отличал\w*|поменял\w*|"
+    r"перенесли|договорились|пришлось|остал\w*|произошл\w*|показал[аои]?|приняли|"
+    r"was|were|did|decided|replaced|changed|switched|added|fixed|migrated|introduced)\b"
+)
+_PRESENT = re.compile(
+    r"\b(?:сейчас|сегодня|теперь|текущ\w+|актуальн\w+|currently|today|now|current|latest)\b"
+)
+_MONTH = re.compile(
+    r"\b(?:январе|феврале|марте|апреле|мае|июне|июле|августе|сентябре|октябре|ноябре|декабре|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december)\b"
+)
+
+
+def historical_question(query: str) -> bool:
+    """A version, a timestamp, or the word 'history' alone is not consent."""
+    if not query or len(query) > 1024:
+        return False
+    text = " ".join(query.casefold().replace("ё", "е").split())
+    if _PAST.search(text):
+        return True
+    return bool(
+        not _PRESENT.search(text)
+        and _EVENT.search(text)
+        and (
+            _ACTION.search(text)
+            or re.search(r"\b(?:в|in)\s+", text)
+            and _MONTH.search(text)
+        )
+    )
+
+
+def plan_scope(request: Any):
+    """Keep caller scope, explicit exclusions and structured time filters authoritative."""
+    scope = getattr(request, "history_scope", None)
+    historical = getattr(request, "include_historical", None)
+    days = getattr(request, "freshness_days", None)
+    explicit = (
+        scope is not None
+        or historical is not None
+        or days is not None
+        or any(
+            getattr(request, key, None)
+            for key in (
+                "as_of",
+                "valid_from",
+                "valid_to",
+                "include_temporal_unknown",
+                "include_archived",
+                "include_logs",
+                "memory_class",
+                "event_role",
+                "projects",
+            )
+        )
+    )
+    inferred = (
+        not explicit
+        and hasattr(request, "model_copy")
+        and historical_question(request.query)
+    )
+    if inferred:
+        # A local copy is also used by the empty-vector fallback. Never change
+        # the caller's object or opt into logs, archives or additional projects.
+        request = request.model_copy(
+            update={"history_scope": "all", "include_historical": True}
+        )
+        scope = "all"
+    return (
+        request,
+        resolve_history_scope(
+            scope, include_historical=bool(historical), freshness_days=days
+        ),
+        inferred,
+    )
+
+
+def evaluate(request: Any, memories: list[dict]) -> dict:
+    base = assess_time(request, memories)
+    base = supporting_answer(request.query, memories, base)
+    return assess_parts(request.query, memories, base)
+
+
+def order_results(query, records, *, history=False, hydrated=False):
+    if history:
+        records = knowledge_first(query, records)
+    return rank_temporal(query, rank_parts(query, records), hydrated=hydrated)
+
+
+async def complement(query, project, hits, filters, search, started):
+    """Look up at most two missing clauses, never widening a caller filter.
+
+    The sub-searches are local to the same project and skip optional reranking
+    and expansion. Only additions that support a missing clause can enter the
+    leading page. Their scores belong to a different query, so are discarded.
+    """
+    parts = split_parts(query)
+    if not parts or not hits:
+        return hits
+    ordered = rank_parts(query, hits)
+    coverage = assess_parts(query, ordered[:3], {})["signals"]["parts"]
+    missing = [
+        part
+        for part, position in zip(parts, coverage["positions"], strict=True)
+        if position is None and len(part.split()) >= 2
+    ][:2]
+    budget = min(1.8, 7.5 - (time.perf_counter() - started))
+    if not missing or budget <= 0:
+        return ordered
+
+    async def lookup(part):
+        try:
+            result = await search(
+                part,
+                project,
+                limit=4,
+                offset=0,
+                **filters,
+                include_graph_expansion=False,
+                include_global=False,
+                include_rerank=False,
+            )
+            rows, _ = result
+            return rows
+        except Exception as exc:
+            _LOG.warning("Optional clause search failed (%s)", type(exc).__name__)
+            return []
+
+    try:
+        async with asyncio.timeout(budget):
+            batches = await asyncio.gather(*(lookup(part) for part in missing))
+    except TimeoutError:
+        return ordered
+
+    def identity(hit):
+        return (hit.get("metadata") or {}).get("source_id") or hit.get("id")
+
+    seen = {identity(hit) for hit in ordered}
+    extra = []
+    for batch in batches:
+        for hit in batch[:4]:
+            meta = hit.get("metadata") or {}
+            key = identity(hit)
+            if not key or key in seen or meta.get("project") != project:
+                continue
+            seen.add(key)
+            # Reuse the authoritative copy returned by the normal scoped search.
+            clean = dict(hit)
+            clean["metadata"] = dict(meta)
+            for layer in (clean, clean["metadata"]):
+                for field in (
+                    "semantic_rank",
+                    "lexical_rank",
+                    "semantic_score",
+                    "raw_qdrant_score",
+                    "llm_rerank_score",
+                    "fusion_channels",
+                    "rrf_score",
+                    "fusion_score",
+                    "time_evidence",
+                    "reviewed_relevance",
+                ):
+                    layer.pop(field, None)
+            clean["score"] = 0.0
+            extra.append(clean)
+    if not extra:
+        return ordered
+    # Keep one occurrence of every original record, retaining only additions
+    # that the clause matcher actually promoted into the first three slots.
+    candidates = rank_parts(query, [*ordered[:12], *extra])
+    promoted = {id(hit) for hit in candidates[:3]}
+    inserted = [hit for hit in extra if id(hit) in promoted]
+    return (
+        rank_parts(query, [*ordered[:12], *inserted, *ordered[12:]])
+        if inserted
+        else ordered
+    )
+
+
+def finalize_scope(response: dict, history, inferred: bool) -> dict:
+    """Expose the effective scope in full and compact responses, without query text."""
+    if inferred or history.include_historical:
+        response.setdefault("retrieval", {})["history"] = {
+            "scope": history.scope,
+            "inferred": bool(inferred),
+        }
+    return response

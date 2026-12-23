@@ -1,0 +1,227 @@
+"""Compatibility and scope checks across the complete search service."""
+
+import asyncio
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from blackholememory.api_models import MemoryAdvancedSearchRequest as Request
+from blackholememory.memory_search_service import MemorySearchService
+from blackholememory.retrieval_parts import split_parts
+from blackholememory.memory_search_compact import compact_search_response
+from blackholememory.retrieval_policy import (
+    complement,
+    evaluate,
+    historical_question,
+    plan_scope,
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Как было с очередью раньше?",
+        "Почему заменили обработчик?",
+        "Что решили в сентябре?",
+        "How did we configure the queue?",
+        "Which provider was used in June?",
+        "What was the old default?",
+    ],
+)
+def test_past_request_is_local_and_nonmutating(query):
+    original = Request(query=query, project="demo")
+    request, history, inferred = plan_scope(original)
+    assert history.include_historical and inferred
+    assert not original.include_historical and original.history_scope is None
+    assert request.project == "demo" and request.history_scope == "all"
+    assert not request.include_archived and not request.include_logs
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Очистить историю браузера",
+        "Как проверить версию v1.2.3?",
+        "Сейчас какой сервер?",
+        "Какие были и остаются актуальными?",
+        "How to view the history panel?",
+        "How can I see my previous_invoice_id?",
+    ],
+)
+def test_current_queries_do_not_open_history(query):
+    assert not historical_question(query)
+
+
+def test_conditional_and_purpose_are_not_separate_historical_requests():
+    assert not historical_question("What is used to configure Orion?")
+    assert not split_parts("Если сервер не отвечает, что делать?")
+    assert not split_parts("If the service stops, how do I restart it?")
+    assert len(split_parts("Где журнал сервера и на какой диск пишутся копии?")) == 2
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"history_scope": "current"},
+        {"include_historical": False},
+        {"freshness_days": 7},
+        {"as_of": "2025-01-02T00:00:00Z"},
+        {"valid_from": "2024-06-01T00:00:00Z"},
+        {"include_temporal_unknown": True},
+        {"projects": ["demo", "other"]},
+        {"include_logs": True},
+        {"include_archived": True},
+    ],
+)
+def test_explicit_bounds_override_language(kw):
+    original = Request(query="Что было раньше?", **kw)
+    request, history, inferred = plan_scope(original)
+    assert request is original and not inferred and not history.include_historical
+
+
+@pytest.mark.parametrize("mode", ["normal", "empty", "grace"])
+@pytest.mark.parametrize("detail", ["compact", "full"])
+def test_service_passes_same_history_through_all_paths(mode, detail):
+    async def federated(query, project, **kwargs):
+        assert project == "demo" and kwargs["include_historical"]
+        assert not kwargs["include_global"] and not kwargs["include_logs"]
+        assert not kwargs["include_archived"] and kwargs["files"] == ["a.py"]
+        if mode == "grace":
+            raise TimeoutError
+        if mode == "empty":
+            return [], 0
+        return [{"content": "Gateway раньше работал по TCP."}], 1
+
+    async def advanced(request):
+        assert request.history_scope == "all"
+        return {"memories": []}
+
+    def fallback(*args, **kwargs):
+        assert kwargs["include_historical"] and kwargs["project"] == "demo"
+        assert not kwargs["include_logs"] and not kwargs["include_archived"]
+        return {"memories": []}
+
+    deps = SimpleNamespace(
+        ensure_provider_warmup_ready=lambda: asyncio.sleep(0),
+        effective_search_project=lambda p: p,
+        federated_search=federated,
+        advanced_search=advanced,
+        serialize_vector_hit=lambda row: row,
+        emit_memory_pulses=lambda _: None,
+        is_fallback_grace_error=lambda exc: isinstance(exc, TimeoutError),
+        run_fallback_read=asyncio.to_thread,
+        fallback_grace_memories_response=fallback,
+        local_collection_name=lambda p: p,
+        global_collection_name=lambda: "global",
+    )
+    req = Request(
+        query="Как было с Gateway?", project="demo", detail=detail, files=["a.py"]
+    )
+    result = asyncio.run(MemorySearchService(deps).execute(req))
+    assert result["retrieval"]["history"] == {"scope": "all", "inferred": True}
+    assert not req.include_historical
+
+
+def hit(key, text, project="demo"):
+    return {
+        "id": key,
+        "content": text,
+        "score": 0.92,
+        "metadata": {
+            "source_id": key,
+            "project": project,
+            "semantic_rank": 1,
+            "lexical_rank": 1,
+        },
+    }
+
+
+def test_compound_extension_is_bounded_scoped_and_cannot_reuse_scores():
+    query = "Where are server logs? How to restore database backups?"
+    first = hit("a", "Server logs in folder A.")
+    second = hit("b", "Database backup recovery uses the snapshot.")
+    foreign = hit("bad", second["content"], "foreign")
+    records = [first, hit("n", "Unrelated note"), hit("u", "Other")]
+    calls = []
+
+    async def search(part, project, **kw):
+        assert not kw["include_global"] and not kw["include_rerank"]
+        assert not kw["include_graph_expansion"] and kw["files"] == ["demo.py"]
+        assert project == "demo" and kw["include_historical"] is False
+        calls.append(part)
+        return [foreign, second, first], 3
+
+    result = asyncio.run(
+        complement(
+            query,
+            "demo",
+            records,
+            {"files": ["demo.py"], "include_historical": False},
+            search,
+            time.perf_counter(),
+        )
+    )
+    assert calls == ["How to restore database backups"]
+    assert [r["id"] for r in result] == ["a", "b", "n", "u"]
+    assert "semantic_rank" not in result[1]["metadata"] and result[1]["score"] == 0
+    assert second["metadata"]["semantic_rank"] == 1
+    assert evaluate(Request(query=query), result)["signals"]["parts"]["covered"] == 2
+    one = evaluate(Request(query=query), [first])
+    assert (
+        one["status"] != "confident" and one["signals"]["parts"]["status"] == "partial"
+    )
+
+
+def test_unavailable_clause_preserves_results_and_reported_positions():
+    async def unavailable(*args, **kwargs):
+        raise TimeoutError
+
+    query = "Server logs? Database recovery?"
+    rows = [hit("a", "Server logs.")]
+    actual = asyncio.run(
+        complement(query, "demo", rows, {}, unavailable, time.perf_counter())
+    )
+    assert actual == rows
+    assert evaluate(Request(query=query), actual)["signals"]["parts"]["positions"] == [
+        1,
+        None,
+    ]
+
+
+def test_compact_excerpt_prefers_fact_over_synonym_appendix():
+    text = "Set the output directory using config.\nSynonyms: choose logs folder"
+    compact = compact_search_response(
+        {"query": "choose logs folder", "memories": [hit("a", text)]}
+    )
+    assert compact["memories"][0]["snippet"] == "Set the output directory using config."
+
+
+def test_dated_decision_is_distinct_from_last_edit_and_unrelated_month():
+    query = "What was the Orion scheduler contract in August?"
+    row = hit("r", "Decision: Orion scheduler contract uses local queues by default.")
+    row["metadata"]["raw_title"] = "2024-08-03 scheduler decision"
+    row["metadata"]["updated_at"] = "2024-09-04T03:00:00Z"
+    assert evaluate(Request(query=query), [row])["signals"]["time_evidence"]
+    result = evaluate(Request(query=query.replace("August", "September")), [row])
+    assert result["reason"] == "history_not_found"
+
+
+def test_empty_history_flag_and_explicit_scope_have_distinct_meaning():
+    query = "Почему заменили базу данных?"
+    assert plan_scope(Request(query=query, include_historical=None))[2]
+    for scope in ("current", "recent", "all"):
+        req = Request(query=query, history_scope=scope, include_historical=True)
+        planned, resolved, inferred = plan_scope(req)
+        assert planned is req and resolved.scope == scope and not inferred
+
+
+def test_missing_subquery_budget_does_not_start_additional_requests():
+    async def forbidden(*args, **kwargs):
+        pytest.fail("No search should start after the deadline")
+
+    record = hit("a", "Service restart.")
+    query = "How to restart a service? Where are database backups?"
+    assert asyncio.run(
+        complement(query, "demo", [record], {}, forbidden, time.perf_counter() - 20)
+    ) == [record]

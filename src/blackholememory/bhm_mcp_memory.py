@@ -155,7 +155,7 @@ def bhm_search(
     priority: str | None = None,
     include_archived: bool = False,
     include_logs: bool = False,
-    include_historical: bool = False,
+    include_historical: bool | None = None,
     freshness_days: Annotated[int | None, Field(ge=1, le=3650)] = None,
     history_scope: Literal["current", "recent", "all"] | None = None,
     abstain: bool = False,
@@ -173,8 +173,8 @@ def bhm_search(
         "detail": detail or "compact",
         **({"include_temporal_unknown": True} if include_temporal_unknown else {}),
     }
-    if include_historical:
-        body["include_historical"] = True
+    if include_historical is not None:
+        body["include_historical"] = include_historical
     if project:
         body["project"] = project
     if memory_type:

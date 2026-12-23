@@ -1,0 +1,153 @@
+"""Bounded compound-query coverage over already authorized retrieval results."""
+
+from __future__ import annotations
+
+import re
+
+from .retrieval_language import _GENERIC, _PART, _concepts, _words, compare_language
+
+_WINDOW = 24
+_MAX_PARTS = 6
+_QUESTION = (
+    r"(?:как(?:ой|ая|ое|ие|ую|их|им|ими|ом|ого|ому|ов[аоы]?)?|где|что|чем|чего|кто|когда|"
+    r"почему|зачем|куда|откуда|сколько|"
+    r"how|where|when|who|why|what|which|whose|can|does|did|is|are)\b"
+)
+_BOUNDARY = re.compile(
+    rf"(?:\?\s+|;\s*|\n+)(?:(?:и|а|and)\s+)?|"
+    rf"(?:,\s*(?:(?:и|а|and)\s+)?|\s+(?:и|а|and)\s+)"
+    rf"(?=(?:(?:в|на|из|от|для|с|по|to|in|from|for)\s+)?{_QUESTION})",
+    re.I,
+)
+_APPENDIX = re.compile(
+    r"(?im)^[ \t]*(?:вопросы|questions|синонимы|synonyms|generated questions)\s*:"
+)
+_EXCLUDED = ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
+
+
+def split_parts(query: str) -> list[str]:
+    """Require explicit clause boundaries. Bare conjunctions may join names."""
+    if not query or len(query) > 1024:
+        return []
+    parts = [
+        part.strip(" \t\r\n.,?!;")
+        for part in _BOUNDARY.split(query.strip().rstrip("?;"), maxsplit=_MAX_PARTS)
+    ]
+    # "If the service stops, how do I restart it?" has one question.
+    # Keep introductory conditions attached rather than counting them as answers.
+    if len(parts) >= 2 and re.match(r"^(?:if|если)\b", parts[0], re.I):
+        parts[:2] = [parts[0] + ", " + parts[1]]
+    if len(parts) == 2 and parts[1].casefold() in {
+        "что делать",
+        "как это починить",
+        "what to do",
+    }:
+        return []
+    if not 2 <= len(parts) <= _MAX_PARTS:
+        return []
+    if any(len(part) > 512 or not _concepts(_words(part)) for part in parts):
+        return []
+    if len({part.casefold() for part in parts}) != len(parts):
+        return []
+    return parts
+
+
+def _project(record: dict) -> str:
+    return record.get("project") or (record.get("metadata") or {}).get("project") or ""
+
+
+def _passage(record: dict) -> str:
+    metadata = record.get("metadata") or {}
+    if any(record.get(key) or metadata.get(key) for key in _EXCLUDED):
+        return ""
+    title = record.get("title") or metadata.get("raw_title") or ""
+    body = record.get("content") or record.get("memory") or ""
+    source = f"{str(title)[:400]}\n{str(body)[:12289]}"
+    if len(source) > 12288:
+        source = source[:12288]
+        source = source[: max(0, source.rfind(" "), source.rfind("\n"))]
+    return _APPENDIX.split(source, maxsplit=1)[0]
+
+
+def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
+    """One source must support a clause, including what distinguishes it."""
+    terms = [set(_concepts(_words(part))) for part in parts]
+    differences = [[row - other for other in terms if row - other] for row in terms]
+    support = []
+    for record in records[:_WINDOW]:
+        covered = set()
+        support.append(covered)
+        if _project(record) != _project(records[0]):
+            continue
+        passage = _passage(record)
+        if not passage:
+            continue
+        for sentence in _PART.split(passage):
+            if not sentence.strip() or len(sentence) > 1024:
+                continue
+            present = _concepts(_words(sentence)).keys()
+            for index, part in enumerate(parts):
+                if index in covered or not (terms[index] & present):
+                    continue
+                if not all(delta & present for delta in differences[index]):
+                    continue
+                match = compare_language(part, sentence)
+                if match.supported or (
+                    match.safe and match.total == 1 and terms[index] - _GENERIC
+                ):
+                    covered.add(index)
+            if len(covered) == len(parts):
+                break
+    return support
+
+
+def rank_parts(query: str, records: list[dict]) -> list[dict]:
+    """Greedily fill two slots by marginal coverage, preserving other projects."""
+    parts = split_parts(query)
+    if not parts or len(records) < 3:
+        return records
+    support = _coverage(parts, records)
+    slots = [
+        i
+        for i in range(1, len(support))
+        if _project(records[i]) == _project(records[0])
+    ]
+    order = slots.copy()
+    covered = support[0].copy()
+    for pos, slot in enumerate(slots):
+        if slot >= 3 or len(covered) == len(parts):
+            break
+        best = max(order[pos:], key=lambda i: len(support[i] - covered))
+        if not support[best] - covered:
+            break
+        order.remove(best)
+        order.insert(pos, best)
+        covered.update(support[best])
+    ranked = records.copy()
+    for slot, index in zip(slots, order):
+        ranked[slot] = records[index]
+    return ranked
+
+
+def assess_parts(query: str, memories: list[dict], base: dict) -> dict:
+    """Expose only source positions on this page. Never increase confidence."""
+    parts = split_parts(query)
+    if not parts:
+        return base
+    support = _coverage(parts, memories)
+    positions = [
+        next((i for i, row in enumerate(support, 1) if part in row), None)
+        for part in range(len(parts))
+    ]
+    covered = sum(position is not None for position in positions)
+    complete = covered == len(parts)
+    detail = {
+        "total": len(parts),
+        "covered": covered,
+        "status": "complete" if complete else "partial" if covered else "unsupported",
+        "positions": positions,
+    }
+    result = {**base, "signals": {**(base.get("signals") or {}), "parts": detail}}
+    if not complete and base.get("status") == "confident":
+        result.update(status="weak", reason="incomplete_parts")
+    return result

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Mapping
 
 from .retrieval_evidence import TOKEN_RE as _TOKEN_RE, strip_questions as _strip_questions
@@ -32,7 +33,7 @@ def _best_window_start(lowered: str, tokens: list[str], limit: int) -> int:
 
 def _snippet(content: str, query: str, limit: int) -> tuple[str, bool]:
     text = str(content or "").strip()
-    source = _strip_questions(text) or text
+    source = re.split(r"(?im)^[ \t]*(?:синонимы|synonyms):", _strip_questions(text), maxsplit=1)[0].rstrip() or text
     if len(source) <= limit:
         return source, False
     # Short words ("как", "что") match everywhere and would pin the window to noise.
@@ -41,8 +42,7 @@ def _snippet(content: str, query: str, limit: int) -> tuple[str, bool]:
     start = _best_window_start(lowered, query_tokens, limit)
     budget = max(limit - 1, 1)
     excerpt = source[start : start + budget]
-    if start > 0:
-        excerpt = excerpt.split(" ", 1)[-1]
+    excerpt = excerpt.split(" ", 1)[-1] if start else excerpt
     if len(excerpt) >= budget:
         excerpt = excerpt[:budget].rsplit(" ", 1)[0]
     return excerpt.rstrip() + "…", True

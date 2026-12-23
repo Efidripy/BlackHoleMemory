@@ -14,8 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from .retrieval_query_plan import build_retrieval_query_plan
-from .retrieval_scope import resolve_history_scope
-from .retrieval_time import assess_time
+from .retrieval_policy import evaluate, finalize_scope, plan_scope
 from .memory_search_compact import apply_abstain, finalize_search_response
 from .memory_search_multiproject import execute_multiproject_search
 from .retrieval_rank_tuning import search_include_global_enabled
@@ -72,22 +71,17 @@ class MemorySearchService:
     async def execute(self, request: Any) -> dict[str, Any]:
         """Return a stable search response without changing storage state."""
 
-        history = resolve_history_scope(
-            getattr(request, "history_scope", None),
-            include_historical=getattr(request, "include_historical", False),
-            freshness_days=getattr(request, "freshness_days", None),
-        )
+        request, history, inferred = plan_scope(request)
+        response = await self._execute_scoped(request, history, inferred)
+        return finalize_scope(response, history, inferred)
 
+    async def _execute_scoped(self, request, history, inferred):
         if not request.query.strip():
             response = await self._dependencies.advanced_search(request)
             response.setdefault("side_effects", read_only_side_effects())
             return finalize_search_response(response, request)
 
-        # Typed/temporal filters are correctness-first queries.  Until the
-        # typed Qdrant payload parity gate is enabled, answer them directly
-        # from the SQLite-authoritative advanced path.  This avoids sending a
-        # wide legacy projection through provider/graph retrieval and keeps a
-        # slow local embedding model from taking the API with it.
+        # Structured filters use SQLite without any semantic projection.
         typed_or_temporal = any(
             getattr(request, field, None) is not None
             for field in ("memory_class", "event_role", "as_of", "valid_from", "valid_to")
@@ -107,7 +101,7 @@ class MemorySearchService:
                 }
             )
             response.setdefault("side_effects", read_only_side_effects())
-            response["answerability"] = assess_time(request, response.get("memories") or [])
+            response["answerability"] = evaluate(request, response.get("memories") or [])
             return finalize_search_response(apply_abstain(response, request), request)
 
         if getattr(request, "projects", None):
@@ -134,7 +128,7 @@ class MemorySearchService:
                 "priority": request.priority,
                 "include_archived": request.include_archived,
                 "include_logs": request.include_logs,
-                "include_historical": history.include_historical, "include_global": search_include_global_enabled(),
+                "include_historical": history.include_historical, "include_global": not inferred and search_include_global_enabled(),
             }
             if history.freshness_days is not None:
                 federated_kwargs["freshness_days"] = history.freshness_days
@@ -150,8 +144,8 @@ class MemorySearchService:
                 total_candidates=total,
                 returned_hits=hits,
                 duration_ms=(time.perf_counter() - started) * 1000.0,
-                include_global=search_include_global_enabled(),
-                include_graph_expansion=True,
+                include_global=not inferred and search_include_global_enabled(),
+                include_graph_expansion=not history.include_historical,
                 typed_filter_requested=(
                     getattr(request, "memory_class", None) is not None
                     or getattr(request, "event_role", None) is not None
@@ -167,7 +161,7 @@ class MemorySearchService:
             if total == 0:
                 response = await self._dependencies.advanced_search(request)
                 response.setdefault("side_effects", read_only_side_effects())
-                response["answerability"] = assess_time(request, response.get("memories") or [])
+                response["answerability"] = evaluate(request, response.get("memories") or [])
                 response["retrieval"] = {
                     "mode": "federated-empty-live-fallback",
                     "local_collection": self._dependencies.local_collection_name(project_name),
@@ -203,7 +197,7 @@ class MemorySearchService:
                     "files": request.files or [],
                     "include_archived": request.include_archived,
                     "include_logs": request.include_logs,
-                    "include_historical": getattr(request, "include_historical", False),
+                    "include_historical": history.include_historical,
                     "domain": request.domain,
                     "semantic_type": request.semantic_type,
                     "priority": request.priority,
@@ -218,7 +212,7 @@ class MemorySearchService:
                     "query_plan": query_plan,
                 },
                 "side_effects": read_only_side_effects(),
-                "answerability": assess_time(request, memories),
+                "answerability": evaluate(request, memories),
             }
             response = apply_abstain(response, request)
             self._add_default_project_hint(response, request, project_name)
@@ -258,7 +252,7 @@ class MemorySearchService:
                 "global_collection": self._dependencies.global_collection_name(),
             }
             response.setdefault("side_effects", read_only_side_effects())
-            response.setdefault("answerability", assess_time(request, response.get("memories") or []))
+            response.setdefault("answerability", evaluate(request, response.get("memories") or []))
             response = apply_abstain(response, request)
             self._add_default_project_hint(response, request, project_name)
             return finalize_search_response(response, request)
