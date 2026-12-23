@@ -102,7 +102,17 @@ def test_fallback_search_does_not_turn_missing_project_into_all_projects(monkeyp
     assert [item["metadata"]["project"] for item in records] == ["blackholememory"]
 
 
+def _install_search_records(monkeypatch, project_name, ids):
+    class Service:
+        def get_records(self, source_ids, *, project):
+            assert project == project_name
+            return [dict(_record(project, key), source_id=key) for key in source_ids if key in ids]
+
+    monkeypatch.setattr(app_runtime, "_memory_service", Service)
+
+
 def test_federated_search_filters_each_contour_and_rejects_missing_project_metadata(monkeypatch):
+    _install_search_records(monkeypatch, "blackholememory", ['local-allowed', 'global-allowed', 'local-wrong', 'global-wrong', 'global-missing-project'])
     class FakeEmbedder:
         def embed(self, _query: str, *_args):
             return [1.0]
@@ -149,6 +159,7 @@ def test_federated_search_filters_each_contour_and_rejects_missing_project_metad
 
 
 def test_federated_search_include_rerank_switch(monkeypatch):
+    _install_search_records(monkeypatch, "p", ['a'])
     class FakeEmbedder:
         def embed(self, _query: str, *_args):
             return [1.0]
@@ -205,6 +216,8 @@ def test_opt_in_exact_identifier_route_hydrates_authoritative_project_record(mon
     patch_app_import(monkeypatch, "get_project_mem0_memory", lambda _project: FakeMemory())
     monkeypatch.setattr(app_core_hit, "_search_memory_collection", lambda **_kwargs: [])
 
+    reads = []
+
     class FakeService:
         @staticmethod
         def find_exact_identifier_candidate_ids(_project, _token, *, limit):
@@ -214,7 +227,7 @@ def test_opt_in_exact_identifier_route_hydrates_authoritative_project_record(mon
         @staticmethod
         def get_records(source_ids, *, project):
             assert project == "blackholememory"
-            assert source_ids == ["mem-exact-identifier", "foreign-false-positive"]
+            reads.append(source_ids)
             return [record]
 
     monkeypatch.setattr(app_runtime, "_memory_service", lambda: FakeService())
@@ -235,6 +248,7 @@ def test_opt_in_exact_identifier_route_hydrates_authoritative_project_record(mon
     )
 
     assert total == 1
+    assert reads == [["mem-exact-identifier", "foreign-false-positive"], ["mem-exact-identifier"]]
     assert hits[0]["id"] == "mem-exact-identifier"
     assert hits[0]["metadata"]["retrieval_route"] == "exact-identifier"
     assert hits[0]["metadata"]["exact_identifier_snapshot_digest"]
@@ -331,6 +345,7 @@ def test_timed_retrieval_contour_measures_completed_worker_duration(monkeypatch)
 
 
 def test_federated_search_uses_remaining_contour_after_one_contour_times_out(monkeypatch):
+    _install_search_records(monkeypatch, "blackholememory", ['global-allowed'])
     class FakeEmbedder:
         @staticmethod
         def embed(_query: str, *_args):

@@ -2,26 +2,13 @@
 
 from __future__ import annotations
 
-import re
 import os
 from typing import Any, Mapping
 
+from .retrieval_evidence import TOKEN_RE as _TOKEN_RE, strip_questions as _strip_questions
 from .retrieval_routing import classify_query
 
-
-_TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё]{2,}")
-_QUESTIONS_MARKER_RE = re.compile(r"(?m)^[ \t]*Вопросы:")
-
-
 _MAX_TOKEN_OCCURRENCES = 40
-
-
-def _strip_questions(text: str) -> str:
-    matches = list(_QUESTIONS_MARKER_RE.finditer(text))
-    if not matches:
-        return text
-    stripped = text[: matches[-1].start()].rstrip()
-    return stripped or text
 
 
 def _best_window_start(lowered: str, tokens: list[str], limit: int) -> int:
@@ -44,7 +31,7 @@ def _best_window_start(lowered: str, tokens: list[str], limit: int) -> int:
 
 def _snippet(content: str, query: str, limit: int) -> tuple[str, bool]:
     text = str(content or "").strip()
-    source = _strip_questions(text)
+    source = _strip_questions(text) or text
     if len(source) <= limit:
         return source, False
     # Short words ("как", "что") match everywhere and would pin the window to noise.
@@ -97,6 +84,8 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
         for timestamp in ("updated_at", "observed_at"):
             if item.get(timestamp) is not None or metadata.get(timestamp) is not None:
                 projected[timestamp] = item.get(timestamp, metadata.get(timestamp))
+        if metadata.get("open_temporal_conflict"):
+            projected["open_temporal_conflict"] = True
         memories.append(projected)
     compact["memories"] = memories
     retrieval = response.get("retrieval") if isinstance(response.get("retrieval"), Mapping) else {}

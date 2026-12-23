@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from . import app_runtime as rt
 from .app_runtime import ResponseTimeout, _env_float, _env_int
 from .config import settings
+from .retrieval_authority import current_metadata, with_conflicts
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS
 from .resource_limits import BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache
@@ -429,12 +430,12 @@ def _strict_retrieval_hits(
     if not source_ids:
         return []
 
+    service = rt._memory_service()
+    project = rt._canonical_project(project_name)
+    records = service.get_records(source_ids, project=project)
     authoritative = {
         str(record.get("source_id") or record.get("id") or ""): record
-        for record in rt._memory_service().get_records(
-            source_ids,
-            project=rt._canonical_project(project_name),
-        )
+        for record in with_conflicts(service, project, records)
     }
     accepted: list[dict] = []
     for index, hit in enumerate(hits):
@@ -462,7 +463,8 @@ def _strict_retrieval_hits(
         ):
             continue
         enriched = dict(hit)
-        metadata = dict(enriched.get("metadata") or {})
+        metadata = current_metadata(hit, record)
+        enriched.pop("title", None)
         authoritative_metadata = dict(record.get("metadata") or {})
         metadata.update(
             {
@@ -960,56 +962,41 @@ async def federated_search(
             raise alias_contour.error
         alias_hits, _ = alias_contour.result
         alias_hits = app_core_hit._apply_decay_to_vector_hits(alias_hits, now)
-    combined_results = app_core_hit.merge_and_sort_hits([*local_hits, *exact_hits, *alias_hits], global_hits)
-    if temporal_filter_requested:
-        # Temporal fields in Qdrant are an optional projection.  Hydrate from
-        # SQLite before filtering so stale or missing projection payloads never
-        # become authoritative for historical retrieval.
-        combined_results = _strict_retrieval_hits(
-            combined_results,
-            project_name=project_name,
-            memory_type=memory_type,
-            memory_class=memory_class,
-            event_role=event_role,
-            concepts=concepts,
-            files=files,
-            domain=domain,
-            semantic_type=semantic_type,
-            priority=priority,
-            as_of=as_of,
-            valid_from=valid_from,
-            valid_to=valid_to,
-            include_temporal_unknown=include_temporal_unknown,
-            include_archived=include_archived,
-            include_logs=include_logs,
-            include_historical=include_historical,
-            limit=candidate_count,
-        )
-    filtered = [
-        hit
-        for hit in combined_results
-        if app_core_hit._vector_hit_matches_filters(
-            hit,
-            project=project_name,
-            memory_type=memory_type,
-            memory_class=memory_class,
-            event_role=event_role,
-            concepts=concepts,
-            files=files,
-            domain=domain,
-            semantic_type=semantic_type,
-            priority=priority,
-            as_of=as_of,
-            valid_from=valid_from,
-            valid_to=valid_to,
-            include_temporal_unknown=include_temporal_unknown,
-            include_archived=include_archived,
-            include_logs=include_logs,
-            include_historical=include_historical,
-        )
+    combined_results = [*local_hits, *exact_hits, *alias_hits, *global_hits]
+    filters = dict(
+        memory_type=memory_type, memory_class=memory_class, event_role=event_role,
+        concepts=concepts, files=files, domain=domain, semantic_type=semantic_type, priority=priority,
+        as_of=as_of, valid_from=valid_from, valid_to=valid_to, include_temporal_unknown=include_temporal_unknown,
+        include_archived=include_archived, include_logs=include_logs, include_historical=include_historical,
+    )
+    # Reject foreign projection payloads before looking up IDs. SQLite owns
+    # content, lifecycle and temporal eligibility, even for an unfiltered query.
+    projects = rt._project_aliases(project_name)
+    candidates = [
+        hit for hit in combined_results
+        if not projects or (hit.get("metadata") or {}).get("project") in projects
     ]
-    if include_graph_expansion:
-        filtered = await app_core_hit._augment_hits_with_graph_expansion(filtered, project_name, now)
+
+    async def hydrate(items: list[dict]) -> list[dict]:
+        if not items:
+            return []
+        return await rt._run_bounded_read(
+            "bhm.search.hydrate", _strict_retrieval_hits, items,
+            project_name=project_name, limit=len(items), **filters,
+        )
+
+    # Deduplication compares content. A revoked, stale point must not displace
+    # a different live ID whose projected text happened to be identical.
+    filtered = app_core_hit.merge_and_sort_hits(await hydrate(candidates), [])
+    if include_graph_expansion and filtered:
+        expanded = await app_core_hit._augment_hits_with_graph_expansion(filtered, project_name, now)
+        if expanded is not filtered:
+            filtered = await hydrate(expanded)
+    # Titles are display data. Feeding them into ranking changes the lexical order.
+    titles = {}
+    for hit in filtered:
+        metadata = hit["metadata"]
+        titles[metadata["source_id"]] = metadata.pop("raw_title", None)
     ranked_hits = length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered))
     if include_rerank:
         ranked_hits = await llm_rerank.rerank_hits(query, ranked_hits)
@@ -1020,11 +1007,13 @@ async def federated_search(
         trace_contours.append(exact_contour)
     if alias_contour is not None:
         trace_contours.append(alias_contour)
+    page = ranked_hits[page_offset : page_offset + page_limit]
+    for hit in page:
+        title = titles.get(hit["metadata"]["source_id"])
+        if title:
+            hit["title"] = hit["metadata"]["raw_title"] = title
     return FederatedSearchOutcome(
-        hits=_attach_titles(
-            _attach_upsert_keys(ranked_hits[page_offset : page_offset + page_limit], project_name),
-            project_name,
-        ),
+        hits=page,
         total=total,
         contour_trace=_federated_contour_trace(
             started=started,

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -2567,8 +2568,21 @@ def test_censor_max_iteration_break():
     assert developer_agent.route_after_censorship(result) == "fix_suspended"
 
 
+def _install_federated_records(monkeypatch, contents):
+    service = _AuthoritativeStub([
+        {"source_id": key, "project": "blackholememory", "content": value,
+         "memory_type": "fact", "metadata": {"lifecycle": "active", "semantic_type": "fact"}}
+        for key, value in contents.items()
+    ])
+    monkeypatch.setattr(app_runtime, "_memory_service", lambda: service)
+
+
 def test_federated_search_concurrency(monkeypatch):
-    started_at: dict[str, float] = {}
+    _install_federated_records(monkeypatch, {
+        "local-hit": "LOCAL async memory", "global-hit": "GLOBAL async memory",
+        "dependency-hit": "dependency graph memory",
+    })
+    contours = Barrier(2, timeout=2)
 
     class FakeEmbeddingMemory:
         class Embedder:
@@ -2592,8 +2606,7 @@ def test_federated_search_concurrency(monkeypatch):
         candidate_filters: dict,
         query_embedding,
     ):
-        started_at[context_origin] = time.perf_counter()
-        time.sleep(0.12)
+        contours.wait()  # Neither worker can finish until both have entered.
         is_local = context_origin == "LOCAL"
         last_accessed_at = (
             datetime.now(timezone.utc) - timedelta(days=30 if not is_local else 0)
@@ -2648,12 +2661,7 @@ def test_federated_search_concurrency(monkeypatch):
     monkeypatch.setattr(app_core_graph, "_authoritative_graph_links_sync", fake_authoritative_graph_links)
     monkeypatch.setattr(app_core_hit, "_fetch_qdrant_hit_by_source_id", fake_fetch_qdrant_hit_by_source_id)
 
-    async def run_search():
-        started = time.perf_counter()
-        hits, total = await app_core_fallback.federated_search("async memory", "blackholememory", limit=5)
-        return time.perf_counter() - started, hits, total
-
-    elapsed, hits, total = asyncio.run(run_search())
+    hits, total = asyncio.run(app_core_fallback.federated_search("async memory", "blackholememory", limit=5))
 
     assert total == 3
     assert {hit["context_origin"] for hit in hits} == {"LOCAL", "GLOBAL"}
@@ -2671,11 +2679,6 @@ def test_federated_search_concurrency(monkeypatch):
     assert hits[1]["metadata"]["fusion_score"] == hits[1]["metadata"]["rrf_score"]
     assert hits[1]["metadata"]["source_id"] == "dependency-hit"
     assert hits[0]["metadata"]["decay_score"] > hits[2]["metadata"]["decay_score"]
-    # Windows scheduling can add a few milliseconds while preserving overlap;
-    # keep the bound below the 120 ms per-branch sleep so sequential execution
-    # still fails deterministically.
-    assert abs(started_at["LOCAL"] - started_at["GLOBAL"]) < 0.11
-    assert elapsed < 0.22
 
 
 def test_federated_search_reuses_one_query_embedding(monkeypatch):
@@ -2745,6 +2748,9 @@ def test_rrf_fusion_ordering():
 
 
 def test_hybrid_search_pipeline(monkeypatch):
+    _install_federated_records(monkeypatch, {
+        "doc-a": "exactneedle semantic body", "doc-b": "background body", "doc-c": "unrelated background body",
+    })
     calls: list[dict[str, object]] = []
 
     class FakeEmbeddingMemory:

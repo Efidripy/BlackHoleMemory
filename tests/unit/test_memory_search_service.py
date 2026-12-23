@@ -196,3 +196,18 @@ def test_default_project_hint_appends_to_abstain_hint_and_survives_compact():
 
     assert "Ничего уверенно подходящего не найдено;" in result["hint"]
     assert "только в проекте demo" in result["hint"]
+
+
+def test_sqlite_fallback_scores_actual_results_before_abstention():
+    async def empty(*args, **kwargs):
+        return [], 0
+
+    async def advanced(request):
+        return {"total": 1, "memories": [{"id": "m-live", "content": "needle from SQLite"}]}
+
+    service = _service(federated_search=empty, advanced_search=advanced)
+    result = asyncio.run(service.execute(_request(abstain=True)))
+    assert result["retrieval"]["mode"] == "federated-empty-live-fallback"
+    assert result["answerability"]["status"] == "weak"
+    assert result["memories"][0]["id"] == "m-live"
+    assert "weak_matches" not in result

@@ -11,21 +11,25 @@ import sqlite3
 from collections.abc import Iterable
 from typing import Any
 
-from .domain import Memory
-from .domain import MemoryRevision
-from .exact_identifier_retrieval import EXACT_IDENTIFIER_INDEX_CAPABILITY_KEY
-from .exact_identifier_retrieval import EXACT_IDENTIFIER_INDEX_CAPABILITY_VERSION
-from .exact_identifier_retrieval import EXACT_IDENTIFIER_INDEX_TABLE
-from .exact_identifier_retrieval import exact_identifier_record_text
-from .exact_identifier_retrieval import exact_identifier_tokens
-from .memory_repository_base import MemoryRepositoryIntegrityError
-from .memory_repository_base import _bounded_page
-from .memory_repository_base import _json_loads
+from .domain import Memory, MemoryRevision
+from .exact_identifier_retrieval import (
+    EXACT_IDENTIFIER_INDEX_CAPABILITY_KEY, EXACT_IDENTIFIER_INDEX_CAPABILITY_VERSION, EXACT_IDENTIFIER_INDEX_TABLE,
+    exact_identifier_record_text, exact_identifier_tokens,
+)
+from .memory_repository_base import MemoryRepositoryIntegrityError, _bounded_page, _json_loads
+from .retrieval_authority import open_conflicts
 from .temporal_contract import normalize_temporal_timestamp
 
 
 class MemoryRepositoryReadMixin:
     """Read queries and row deserializers mixed into SQLiteMemoryRepository."""
+
+    def open_search_conflicts(self, project: str, memory_ids: list[str]) -> set[str]:
+        connection = self._read_connection()
+        try:
+            return open_conflicts(connection, project, memory_ids)
+        finally:
+            connection.close()
 
     @staticmethod
     def _revision_row_to_model(row: sqlite3.Row) -> MemoryRevision:
@@ -225,13 +229,7 @@ class MemoryRepositoryReadMixin:
         *,
         limit: int = 200,
     ) -> list[str]:
-        """Return indexed candidates for one exact-identifier token.
-
-        The optional access-index capability is fail-closed: an old SQLite
-        store without the operator migration returns no exact-lane candidates,
-        never a broad per-query content scan. Callers still hydrate candidate
-        IDs from SQLite and reapply route filters before exposure.
-        """
+        """Return indexed IDs only. Unmigrated stores cannot fall back to a content scan."""
 
         project_id = str(project or "").strip()
         normalized_token = str(token or "").strip().casefold()

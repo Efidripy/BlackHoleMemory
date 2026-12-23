@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import os
-import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-
-_MIN_POOL_FOR_INFORMATIVE = 5
-_COMMON_TOKEN_SHARE = 0.5
-_TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё]{2,}")
-_STOP_WORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "is", "it",
-    "of", "on", "or", "the", "to", "what", "when", "where", "with", "как", "в", "во", "и", "из",
-    "на", "не", "по", "с", "со", "что", "это", "для", "или", "к", "у", "о", "об", "при",
-}
+from .retrieval_evidence import assess_text, exact_consensus, readable_query
 
 
 def _env_float(name: str, default: float) -> float:
@@ -62,24 +54,12 @@ class AnswerabilityThresholds:
         )
 
 
-def _tokens(value: Any) -> set[str]:
-    return {token.casefold() for token in _TOKEN_RE.findall(str(value or "")) if token.casefold() not in _STOP_WORDS}
-
-
-def _informative_tokens(query_tokens: set[str], item_tokens: list[set[str]]) -> set[str]:
-    """Drop query words that most candidates contain: they carry no signal about the answer."""
-
-    if len(item_tokens) < _MIN_POOL_FOR_INFORMATIVE:
-        return query_tokens
-    kept = {token for token in query_tokens if sum(token in tokens for tokens in item_tokens) / len(item_tokens) <= _COMMON_TOKEN_SHARE}
-    return kept or query_tokens
-
-
 def _number(item: Mapping[str, Any], key: str) -> float | None:
     metadata = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
     value = item.get(key, metadata.get(key))
     try:
-        return float(value) if value is not None else None
+        number = float(value) if value is not None else None
+        return number if number is not None and math.isfinite(number) else None
     except (TypeError, ValueError):
         return None
 
@@ -111,13 +91,8 @@ def assess_answerability(
     top_score = scores[0]
     others = scores[1:]
     score_gap = top_score - (sum(others) / len(others) if others else 0.0)
-    query_tokens = _tokens(query)
-    item_tokens = [_tokens(item.get("title")) | _tokens(item.get("content", item.get("memory"))) for item in memories]
-    informative = _informative_tokens(query_tokens, item_tokens)
-    matched: set[str] = set()
-    for tokens in item_tokens[:3]:
-        matched |= informative & tokens
-    lexical_overlap = len(matched) / len(informative) if informative else 0.0
+    evidence = assess_text(query, memories)
+    lexical_overlap = evidence.pool_overlap
     lexical_rank = _number(memories[0], "lexical_rank")
     semantic_rank = _number(memories[0], "semantic_rank")
     channels = _channel_set(memories[0])
@@ -130,22 +105,24 @@ def assess_answerability(
     rescue_score: float | None = None
     if configured.semantic_rescue_score > 0 and configured.semantic_rescue_rank > 0:
         for item, score in zip(memories, scores):
-            semantic_rank = _number(item, "semantic_rank")
+            rank = _number(item, "semantic_rank")
             if (
                 lexical_overlap >= configured.semantic_rescue_overlap
                 and score >= configured.semantic_rescue_score
-                and semantic_rank is not None
-                and semantic_rank <= configured.semantic_rescue_rank
+                and rank is not None
+                and 1 <= rank <= configured.semantic_rescue_rank
                 and (not configured.semantic_rescue_memory_types or _memory_type(item) in configured.semantic_rescue_memory_types)
             ):
-                rescue_rank = semantic_rank
+                rescue_rank = rank
                 rescue_score = score
                 break
     rerank_scores = [value for value in (_number(item, "llm_rerank_score") for item in memories[:3]) if value is not None]
-    top_rerank = max(rerank_scores) if rerank_scores else None
+    top_rerank = _number(memories[0], "llm_rerank_score")
     signals = {
         "top_rerank_score": top_rerank,
         "top_score": round(top_score, 4),
+        "top_lexical_overlap": round(evidence.top_overlap, 4),
+        "identifiers_match": evidence.identifiers_match,
         "score_gap": round(score_gap, 4),
         "lexical_overlap": round(lexical_overlap, 4),
         "top_lexical_rank": int(lexical_rank) if lexical_rank is not None and lexical_rank.is_integer() else (round(lexical_rank, 4) if lexical_rank is not None else None),
@@ -153,13 +130,18 @@ def assess_answerability(
         "semantic_rescue_rank": int(rescue_rank) if rescue_rank is not None and rescue_rank.is_integer() else (round(rescue_rank, 4) if rescue_rank is not None else None),
         "semantic_rescue_score": round(rescue_score, 4) if rescue_score is not None else None,
     }
-    non_ws_chars = [ch for ch in query if not ch.isspace()]
-    # U+2500-257F (box drawing) is what UTF-8 Cyrillic turns into when read as cp866.
-    if not any(ch.isalnum() for ch in non_ws_chars) or (sum(ch == "\ufffd" or "\u2500" <= ch <= "\u257f" for ch in non_ws_chars) * 3 > len(non_ws_chars)):
+    if not readable_query(query):
         return {"status": "none", "reason": "unreadable_query", "signals": signals}
-    if top_score >= configured.confident_score and lexical_overlap >= configured.confident_overlap:
-        return {"status": "confident", "reason": "strong_top_match", "signals": signals}
-    if configured.rerank_rescue_score > 0 and top_rerank is not None and top_rerank >= configured.rerank_rescue_score:
+    signals["open_temporal_conflict"] = evidence.conflicted
+    if evidence.identifiers_match and evidence.top_overlap >= configured.confident_overlap:
+        strong = top_score >= configured.confident_score
+        exact = exact_consensus(evidence, lexical_rank, semantic_rank, top_rerank, configured)
+        if strong or exact:
+            if evidence.conflicted:
+                return {"status": "weak", "reason": "open_temporal_conflict", "signals": signals}
+            reason = "strong_top_match" if strong else "exact_identifier_consensus"
+            return {"status": "confident", "reason": reason, "signals": signals}
+    if configured.rerank_rescue_score > 0 and any(configured.rerank_rescue_score <= grade <= 10 for grade in rerank_scores):
         return {"status": "weak", "reason": "rerank_graded_match", "signals": signals}
     if rescue_score is not None:
         return {"status": "weak", "reason": "semantic_ranked_match", "signals": signals}

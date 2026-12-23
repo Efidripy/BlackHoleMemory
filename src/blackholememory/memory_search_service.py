@@ -110,7 +110,8 @@ class MemorySearchService:
                 }
             )
             response.setdefault("side_effects", read_only_side_effects())
-            return finalize_search_response(response, request)
+            response["answerability"] = assess_answerability(request.query, response.get("memories") or [])
+            return finalize_search_response(apply_abstain(response, request), request)
 
         if getattr(request, "projects", None):
             return await execute_multiproject_search(request, history, self._dependencies)
@@ -165,12 +166,11 @@ class MemorySearchService:
                 contour_trace=getattr(federated_result, "contour_trace", None),
             )
             memories = [self._dependencies.serialize_vector_hit(item) for item in hits]
-            answerability = assess_answerability(request.query, memories)
             self._dependencies.emit_memory_pulses(memories)
             if total == 0:
                 response = await self._dependencies.advanced_search(request)
                 response.setdefault("side_effects", read_only_side_effects())
-                response["answerability"] = answerability
+                response["answerability"] = assess_answerability(request.query, response.get("memories") or [])
                 response["retrieval"] = {
                     "mode": "federated-empty-live-fallback",
                     "local_collection": self._dependencies.local_collection_name(project_name),
@@ -221,7 +221,7 @@ class MemorySearchService:
                     "query_plan": query_plan,
                 },
                 "side_effects": read_only_side_effects(),
-                "answerability": answerability,
+                "answerability": assess_answerability(request.query, memories),
             }
             response = apply_abstain(response, request)
             self._add_default_project_hint(response, request, project_name)

@@ -9,10 +9,9 @@ from .app_retrieval_context import (
     _serialize_vector_hit, _context_item_from_vector_hit, _context_hit_from_authoritative_record,
     _compile_tiered_context_candidates,
  )
-from fastapi import HTTPException
-from fastapi import Query
-from fastapi import Request
+from fastapi import HTTPException, Query, Request
 from . import app_runtime as rt
+from .retrieval_authority import with_conflicts
 from .app_runtime import ResponseTimeout, _ensure_provider_warmup_ready_sync, _run_bounded_read, _safe_exception_text  # noqa: F401
 from .api_models import SearchRequest, MemoryAdvancedSearchRequest, ContextCompileRequest, AgentContextRequest, ContextTierPromotionRollbackRequest, RetrievalExplainRequest, UtilityFeedbackEventRequest, UnifiedContextCompileRequest, SearchByRefRequest, SearchByUpsertKeyRequest, HybridSearchRequest
 from .config import settings
@@ -161,7 +160,7 @@ def _advanced_search_live_memories(request: MemoryAdvancedSearchRequest) -> tupl
     total = len(ordered)
     start = max(request.offset, 0)
     end = start + max(min(request.limit, 200), 1)
-    window = ordered[start:end]
+    window = with_conflicts(rt._memory_service(), rt._canonical_project(project), ordered[start:end]) if ordered else []
     _emit_memory_pulses_from_records(window)
     return window, total
 

@@ -164,10 +164,10 @@ def _memory_matches_filters(
     freshness_days: int | None = None,
 ) -> bool:
     metadata = record.get("metadata") or {}
-    record_concepts = set(record.get("tags") or [])
-    record_files = set(metadata.get("files") or [])
     accepted_projects = rt._project_aliases(project)
-
+    lifecycle = record.get("lifecycle")
+    if lifecycle and not app_core._metadata_matches_taxonomy_filters({"lifecycle": lifecycle}, include_archived=include_archived):
+        return False
     if not app_core._metadata_matches_taxonomy_filters(
         metadata,
         domain=domain,
@@ -179,13 +179,12 @@ def _memory_matches_filters(
         return False
     if not _freshness_matches(record, freshness_days):
         return False
+    current = not include_historical and as_of is None and valid_from is None and valid_to is None
+    bounded = current and any(record.get(k) or metadata.get(k) for k in ("valid_from", "valid_to", "temporal_valid_from", "temporal_valid_to"))
     try:
         if not temporal_matches(
-            record,
-            as_of=as_of,
-            valid_from=valid_from,
-            valid_to=valid_to,
-            include_temporal_unknown=include_temporal_unknown,
+            record, as_of=datetime.now(timezone.utc) if bounded else as_of,
+            valid_from=valid_from, valid_to=valid_to, include_temporal_unknown=bool(bounded or include_temporal_unknown),
         ):
             return False
     except TemporalValidationError:
@@ -211,9 +210,9 @@ def _memory_matches_filters(
         and not (search_include_checkpoints_enabled() and is_search_checkpoint(record))
     ):
         return False
-    if concepts and not set(concepts).issubset(record_concepts):
+    if concepts and not set(concepts).issubset(set(record.get("tags") or [])):
         return False
-    if files and not set(files).issubset(record_files):
+    if files and not set(files).issubset(set(metadata.get("files") or [])):
         return False
     return True
 
