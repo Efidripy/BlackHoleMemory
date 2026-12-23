@@ -122,6 +122,11 @@ def _profile_registry_snapshot() -> dict:
     }
 
 
+@pytest.fixture(autouse=True)
+def isolate_agent_runtime(monkeypatch, tmp_path):
+    monkeypatch.setattr(developer_agent, "_repo_root", lambda: tmp_path)
+
+
 @pytest.fixture
 def profile_contract(monkeypatch):
     monkeypatch.setattr(

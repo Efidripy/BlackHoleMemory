@@ -83,7 +83,8 @@ def test_unauthorized_mcp_docker_never_calls_provider(monkeypatch) -> None:
     assert "model-selected tool calls" in result["stderr"]
 
 
-def test_mixed_allowed_and_denied_tool_batch_executes_nothing() -> None:
+def test_mixed_allowed_and_denied_tool_batch_executes_nothing(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(developer_agent, "_repo_root", lambda: tmp_path)
     sandbox_calls: list[str] = []
 
     def sandbox(code: str, _timeout: int) -> dict:

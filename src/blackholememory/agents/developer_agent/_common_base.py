@@ -334,7 +334,7 @@ WEB_KNOWLEDGE_EXTRACTOR_SYSTEM_PROMPT = (
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    return REPO_ROOT
 
 
 def _now_iso() -> str:
