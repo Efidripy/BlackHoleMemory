@@ -20,8 +20,8 @@ def test_authoritative_launcher_shutdown_is_bounded() -> None:
 def test_workspace_launcher_shutdown_is_bounded() -> None:
     source = _source("start-bhm-workspace.ps1")
     assert "[ValidateRange(1, 60)][int]$ShutdownTimeoutSec = 5" in source
-    assert "BHM workspace process cleanup exceeded bounded shutdown deadline" in source
-    assert "Get-Process -Id $_ -ErrorAction Stop" in source
+    assert "'-ShutdownTimeoutSec', [string]$ShutdownTimeoutSec" in source
+    assert "Stop-Process" not in source
 
 
 def test_projection_operator_cleans_up_timed_out_launcher() -> None:

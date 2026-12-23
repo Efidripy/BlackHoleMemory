@@ -206,3 +206,31 @@ def test_mcp_code_tools_use_operation_specific_timeouts(monkeypatch) -> None:
         float(BHM_CODE_INDEX_HTTP_TIMEOUT_SECONDS),
         float(BHM_CODE_GRAPH_HTTP_TIMEOUT_SECONDS),
     ]
+
+
+def test_model_headers_without_injected_client_preserve_gateway_auth(monkeypatch):
+    captured = {}
+
+    class Client:
+        def __init__(self, **options):
+            captured.update(options)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            captured["closed"] = True
+
+        async def post(self, url, *, json, headers, timeout):
+            captured.update(headers=headers, timeout=timeout)
+            return httpx.Response(200, request=httpx.Request("POST", url), json={"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    model = LocalLLMClient("http://127.0.0.1:13666/v1", "test-model", "test-only", 5, allow_paid=False)
+    asyncio.run(model._chat_completion_async(
+        [{"role": "user", "content": "test"}], 0, headers={"X-Test": "extra", "authorization": "wrong"}
+    ))
+    assert captured["headers"]["Authorization"] == "Bearer test-only"
+    assert captured["headers"]["X-Test"] == "extra"
+    assert captured["timeout"] == 5
+    assert captured["closed"] and not captured["trust_env"] and not captured["follow_redirects"]

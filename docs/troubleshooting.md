@@ -10,8 +10,42 @@
    `scripts/start-bhm-authoritative.ps1` и проверьте Docker Desktop/Qdrant.
 3. Если MCP не подключается, проверьте адрес `http://127.0.0.1:8000/mcp` и
    имя сервера `bhm`.
-4. Не переносите в Git диагностические логи и raw receipts. Их место — в
-   локальной `.local/`-зоне.
+4. Оставляйте журналы и диагностические отчёты вне Git.
+
+## Запуск и журналы в Windows
+
+При обычном запуске `scripts/start-bhm-workspace.ps1` ждёт готовности API
+и передаёт код завершения штатного скрипта. С `-NoWait` он возвращает
+управление после запуска фоновой оболочки. Для подтверждения готовности
+проверьте `/health/ready`. Ошибки фонового запуска смотрите в
+`.runtime/bootstrap/bhm-stderr.log`.
+
+В каталоге `.runtime/bootstrap/` вывод API сохраняется в
+`authoritative-service-stdout.log` и `authoritative-service-stderr.log`.
+У sidecar отдельные пары файлов для запуска (`projection-sidecar.launcher.*`),
+оболочки (`projection-sidecar.runner.*`) и обработчика очереди
+(`projection-sidecar.stdout.log`, `projection-sidecar.stderr.log`).
+При следующем старте оболочки журнал от 5 МиБ переносится в файл с суффиксом
+`.1`. В течение долгого сеанса журнал может превысить этот размер.
+Сопоставляйте время отказа с `.runtime/logs/launcher/unified-launcher.log`.
+Принудительное завершение процесса может не оставить traceback.
+
+## Проверка локальных сборок
+
+Скрипты подготовки и проверки пакета публикации, а также
+`validate-bhm-release-postinstall.ps1 -RequireTrust` требуют
+`-ExpectedSourceRevision`. Передайте полный 40-значный Git SHA из
+независимой записи о сборке. Совпадение номера версии не подтверждает SHA.
+Для проверки обновления и отката укажите `-FromArchive` и `-ToArchive`,
+при необходимости задайте `-ExpectedFromVersion` и `-ExpectedToVersion`.
+Проверка сравнивает содержимое временной установки до обновления и после отката.
+
+Генератор плагина и проверка расхождений читают пути из
+`config/plugin-source.json`. Проверьте их через
+`build-bhm-plugin-bundle.ps1 -Target all -DryRun -AsJson`. Для генератора,
+проверок расхождений, portable, postinstall, upgrade/rollback, Streamable HTTP
+и оператора проекций `-AsJson` выдаёт одну строку JSON, а обычный режим
+сохраняет форматированный JSON.
 
 ## Qdrant или Docker временно недоступен
 

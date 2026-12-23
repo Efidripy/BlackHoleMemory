@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ._common import *  # noqa: F401,F403
 from ._common import _run_coroutine_sync
+from .http_transport import complete_http
 from .swarm_tools import (
     _normalize_tool_calls,
     _swarm_tool_names_for_assignee,
@@ -89,21 +90,10 @@ class LocalLLMClient:
             tools=tuple(dict(tool) for tool in (tools or [])),
             tool_choice="auto" if tools else None,
         )
-        if client is None:
+        if client is None and not headers:
             result = await self._gateway.acomplete(request)
         else:
-            async def transport(url, payload, request_headers, timeout):
-                merged_headers = dict(request_headers)
-                if headers:
-                    merged_headers.update(headers)
-                response = await client.post(url, json=payload, headers=merged_headers, timeout=timeout)
-                response.raise_for_status()
-                value = response.json()
-                if not isinstance(value, dict):
-                    raise RuntimeError("local LLM gateway expected JSON object")
-                return value
-
-            result = await self._gateway.acomplete_with_transport(request, transport)
+            result = await complete_http(self._gateway, request, client, headers)
         if not result.ok:
             failure = result.failure or {"code": "gateway_failure", "message": "unknown gateway failure"}
             raise RuntimeError(f"local LLM gateway {failure.get('code')}: {failure.get('message')}")
@@ -280,7 +270,7 @@ class LocalLLMClient:
                 ),
             },
         ]
-        result = await self._gateway_result_async(messages, temperature=temperature, client=client)
+        result = await self._gateway_result_async(messages, temperature=temperature, client=client, headers=headers)
         content = result.content.strip()
         usage = result.usage
         tokens = {

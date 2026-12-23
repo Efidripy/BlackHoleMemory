@@ -14,8 +14,8 @@ $bootstrapRoot = Join-Path $repoRoot '.runtime\bootstrap'
 $pidPath = Join-Path $bootstrapRoot 'projection-sidecar.pid'
 $stopPath = Join-Path $bootstrapRoot 'projection-sidecar.stop'
 $runner = Join-Path $repoRoot 'scripts\run-bhm-projection-sidecar.ps1'
-$stdoutPath = Join-Path $bootstrapRoot 'projection-sidecar.launcher.stdout.log'
-$stderrPath = Join-Path $bootstrapRoot 'projection-sidecar.launcher.stderr.log'
+$stdoutPath = Join-Path $bootstrapRoot 'projection-sidecar.runner.stdout.log'
+$stderrPath = Join-Path $bootstrapRoot 'projection-sidecar.runner.stderr.log'
 
 function Get-SidecarProcess {
   try {
@@ -126,8 +126,8 @@ $arguments = @(
   '-MaxAttempts', [string]$MaxAttempts,
   '-OpenAiBaseUrl', $lmStudioUrl
 )
-$process = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments `
-  -WorkingDirectory $repoRoot -WindowStyle Hidden `
-  -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru
+. (Join-Path $repoRoot 'scripts\bhm-detached.ps1')
+$runnerId = Start-BhmDetachedHidden -FilePath 'powershell.exe' -ArgumentList $arguments `
+  -WorkingDirectory $repoRoot -StdoutPath $stdoutPath -StderrPath $stderrPath
 if (-not $NoWait) { Start-Sleep -Seconds 2 }
-[pscustomobject]@{ ok = $true; action = 'started'; pid = [int]$process.Id; status = Get-SidecarStatus } | ConvertTo-Json -Depth 6
+[pscustomobject]@{ ok = $true; action = 'started'; pid = $runnerId; status = Get-SidecarStatus } | ConvertTo-Json -Depth 6

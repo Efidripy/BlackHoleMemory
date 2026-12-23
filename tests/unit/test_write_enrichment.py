@@ -152,8 +152,8 @@ def test_save_live_memories_non_blocking_async_enrichment(monkeypatch):
     assert second_save["content"] == f"{_CONTENT}\n\nВопросы: Что такое SQLite? Как работает индексация? Где векторный поиск?"
 
 
-def test_save_live_memories_async_enrichment_exception_fails_silently(monkeypatch):
-    """When enrichment raises an exception, the background thread silently exits with no repeated upsert."""
+def test_save_live_memories_async_enrichment_exception_logs_class_only(monkeypatch, caplog):
+    """When enrichment raises an exception, log the class without a repeated upsert."""
     monkeypatch.setenv("BHM_WRITE_DOC2QUERY", "1")
     service = _MockMemoryService()
     monkeypatch.setattr(app_runtime, "_memory_service", lambda: service)
@@ -182,7 +182,8 @@ def test_save_live_memories_async_enrichment_exception_fails_silently(monkeypatc
     thread.join(timeout=5.0)
     assert not thread.is_alive()
 
-    # No second upsert call: record remains without questions
+    assert "background doc2query enrichment failed: RuntimeError" in caplog.text
+    assert "LLM network failure" not in caplog.text
     assert len(service.saved) == 1
     assert service.saved[0][0]["content"] == _CONTENT
 

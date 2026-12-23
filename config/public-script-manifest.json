@@ -189,6 +189,11 @@
       "release": true
     },
     {
+      "path": "scripts/bhm-detached.ps1",
+      "role": "runtime-support",
+      "release": true
+    },
+    {
       "path": "scripts/bhm-exact-identifier-index.py",
       "role": "operator",
       "release": true
@@ -211,6 +216,11 @@
     {
       "path": "scripts/bhm-portable-bundle.py",
       "role": "operator",
+      "release": true
+    },
+    {
+      "path": "scripts/bhm-plugin-targets.ps1",
+      "role": "release",
       "release": true
     },
     {

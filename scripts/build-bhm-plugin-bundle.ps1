@@ -44,68 +44,16 @@ if ($version -ne [string]$versionManifest.components.plugin) {
     throw "Plugin source version '$version' does not match version manifest plugin version '$($versionManifest.components.plugin)'."
 }
 
-$timestamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
+$timestamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss-fffffff")
 $backupRoot = Join-Path $WorkspaceRoot "workspace\runtime\logs\plugin-bundles\backups\$timestamp"
 
-function Expand-TargetValue {
-    param([Parameter(Mandatory = $true)][string]$Value)
-
-    return $Value.Replace('<workspace-root>', $WorkspaceRoot).Replace('<user-profile>', $UserProfileRoot).Replace('<version>', $version)
-}
-
-function Resolve-TargetRoot {
-    param([Parameter(Mandatory = $true)][object]$Target)
-
-    $expanded = Expand-TargetValue -Value ([string]$Target.root)
-    if ([IO.Path]::IsPathRooted($expanded)) { return $expanded }
-    return (Join-Path $WorkspaceRoot $expanded)
-}
-
-function Get-TargetDefinitions {
-    param([string]$SelectedTarget)
-
-    $definitions = @()
-    if ($SelectedTarget -in @("workspace-marketplace", "all")) {
-        $workspaceTarget = $sourceConfig.generated_targets | Where-Object { $_.id -eq "workspace-marketplace" }
-        if ($null -eq $workspaceTarget) { throw "workspace-marketplace target is missing from plugin-source.json" }
-        $workspaceRoot = Resolve-TargetRoot -Target $workspaceTarget
-        $definitions += [ordered]@{
-            id = "workspace-marketplace"
-            root = $workspaceRoot
-            plugin_path = Join-Path $workspaceRoot (Expand-TargetValue -Value ([string]$workspaceTarget.plugin_path))
-            marketplace_path = Join-Path $workspaceRoot (Expand-TargetValue -Value ([string]$workspaceTarget.marketplace_path))
-        }
+. (Join-Path $PSScriptRoot 'bhm-plugin-targets.ps1')
+$targetIds = if ($Target -eq 'all') { 'workspace-marketplace', 'codex-local', 'codex-cache' } else { $Target }
+$targetDefinitions = @(
+    foreach ($id in $targetIds) {
+        Resolve-BhmPluginTarget -Config $sourceConfig -Id $id -Version $version -WorkspaceRoot $WorkspaceRoot -UserProfileRoot $UserProfileRoot
     }
-    if ($SelectedTarget -in @("codex-local", "all")) {
-        if ([string]::IsNullOrWhiteSpace($UserProfileRoot)) {
-            throw "UserProfileRoot is required for codex-local target."
-        }
-        $localTarget = $sourceConfig.generated_targets | Where-Object { $_.id -eq "codex-local" }
-        if ($null -eq $localTarget) { throw "codex-local target is missing from plugin-source.json" }
-        $localRoot = Resolve-TargetRoot -Target $localTarget
-        $definitions += [ordered]@{
-            id = "codex-local"
-            root = $localRoot
-            plugin_path = Join-Path $localRoot (Expand-TargetValue -Value ([string]$localTarget.plugin_path))
-            marketplace_path = $null
-        }
-    }
-    if ($SelectedTarget -in @("codex-cache", "all")) {
-        if ([string]::IsNullOrWhiteSpace($UserProfileRoot)) {
-            throw "UserProfileRoot is required for codex-cache target."
-        }
-        $cacheTarget = $sourceConfig.generated_targets | Where-Object { $_.id -eq "codex-cache" }
-        if ($null -eq $cacheTarget) { throw "codex-cache target is missing from plugin-source.json" }
-        $cacheRoot = Resolve-TargetRoot -Target $cacheTarget
-        $definitions += [ordered]@{
-            id = "codex-cache"
-            root = $cacheRoot
-            plugin_path = Join-Path $cacheRoot (Expand-TargetValue -Value ([string]$cacheTarget.plugin_path))
-            marketplace_path = $null
-        }
-    }
-    return $definitions
-}
+)
 
 function Backup-ExistingPath {
     param(
@@ -131,10 +79,7 @@ function Copy-PluginSource {
 
     $parent = Split-Path -Parent $Destination
     $leaf = Split-Path -Leaf $Destination
-    $stage = Join-Path $parent ".$leaf.stage-$PID"
-    if (Test-Path -LiteralPath $stage) {
-        Remove-Item -LiteralPath $stage -Recurse -Force
-    }
+    $stage = Join-Path $parent ".$leaf.stage-$([guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     foreach ($item in Get-ChildItem -LiteralPath $sourceRoot -Force) {
         if ($sourceConfig.excluded_names -contains $item.Name) { continue }
@@ -142,6 +87,9 @@ function Copy-PluginSource {
     }
     if (-not (Test-Path -LiteralPath (Join-Path $stage ".codex-plugin\plugin.json"))) {
         throw "Staged plugin is missing .codex-plugin/plugin.json"
+    }
+    if ((Test-Path -LiteralPath $Destination) -and -not (Test-Path -LiteralPath (Join-Path $Destination '.codex-plugin\plugin.json') -PathType Leaf)) {
+        throw 'Refusing to replace a directory without a plugin manifest.'
     }
     $backup = Backup-ExistingPath -Path $Destination -TargetId $TargetId -Kind "plugin"
     if (Test-Path -LiteralPath $Destination) {
@@ -151,7 +99,6 @@ function Copy-PluginSource {
     return $backup
 }
 
-$targetDefinitions = @(Get-TargetDefinitions -SelectedTarget $Target)
 if (-not $DryRun -and -not $Force) {
     $existingDestinations = @(
         foreach ($definition in $targetDefinitions) {

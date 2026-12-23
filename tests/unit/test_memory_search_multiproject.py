@@ -55,6 +55,15 @@ def test_wildcard_resolution_filters_service_and_empty_projects():
     assert resolved == ["demo-a", "demo-b"]
 
 
+def test_wildcard_count_failure_skips_uncertain_project_and_redacts_error(caplog):
+    service = MagicMock()
+    service.list_projects.return_value = ["demo-a", "demo-b"]
+    service.count_records.side_effect = [RuntimeError("private message"), 1]
+    assert resolve_retrieval_projects(["*"], lambda: service) == ["demo-b"]
+    assert "candidate count failed: RuntimeError" in caplog.text
+    assert "private message" not in caplog.text
+
+
 def test_wildcard_resolution_intersects_with_caller_allowed_projects():
     mock_service = MagicMock()
     mock_service.list_projects.return_value = ["demo-a", "demo-b", "demo-c"]

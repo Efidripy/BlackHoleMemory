@@ -86,10 +86,12 @@ $userProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserPro
 if ([string]::IsNullOrWhiteSpace($userProfile)) {
     $userProfile = (Get-Location).Path
 }
+. (Join-Path $PSScriptRoot 'bhm-plugin-targets.ps1')
 $generatedPluginPaths = @(
-    (Join-Path $workspaceRoot "workspace\tools\codex-plugins\plugins\bhm-codex-connector\.codex-plugin\plugin.json"),
-    (Join-Path $userProfile ".codex\plugins\local\bhm-codex-connector\.codex-plugin\plugin.json"),
-    (Join-Path $userProfile (".codex\plugins\cache\bhm-marketplace\bhm-codex-connector\{0}\.codex-plugin\plugin.json" -f [string]$components.plugin))
+    foreach ($id in 'workspace-marketplace','codex-local','codex-cache') {
+        $target = Resolve-BhmPluginTarget -Config $sourceConfig -Id $id -Version $components.plugin -WorkspaceRoot $workspaceRoot -UserProfileRoot $userProfile
+        Join-Path $target.plugin_path '.codex-plugin\plugin.json'
+    }
 )
 $validateGenerated = $env:BHM_VALIDATE_GENERATED_PLUGIN_COPIES -eq "1"
 $generatedIndex = 0
@@ -106,9 +108,6 @@ foreach ($path in $generatedPluginPaths) {
     if (Test-Path -LiteralPath $path) {
         $generated = Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json
         $ok = [string]$generated.version -eq [string]$components.plugin
-    }
-    else {
-        $ok = $true
     }
     Add-Check -Id ("generated-plugin-{0}" -f $generatedIndex) -Ok $ok -Path $path -Expected ([string]$components.plugin)
 }

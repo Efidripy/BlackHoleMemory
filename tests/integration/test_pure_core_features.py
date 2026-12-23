@@ -3707,7 +3707,7 @@ def test_live_search_api_fallback_success(monkeypatch):
         async def __aexit__(self, exc_type, exc, traceback):
             return False
 
-        async def post(self, url: str, json: dict, headers: dict, timeout: float | None = None):
+        async def post(self, url: str, json: dict, headers: dict):
             self.calls.append({"url": url, "json": json, "headers": headers})
             return FakeResponse()
 

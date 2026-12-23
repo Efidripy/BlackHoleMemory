@@ -57,13 +57,11 @@ def resolve_retrieval_projects(
     requested: list[str] | None,
     get_memory_service: Callable[[], Any],
 ) -> list[str]:
-    requested_list = requested or []
-    if "*" in requested_list:
+    if requested and "*" in requested:
         service = get_memory_service()
-        candidate_projects = service.list_projects()
         projects: list[str] = []
         count_fn = getattr(service, "count_records", None) or getattr(service, "count_memories", None)
-        for project in candidate_projects:
+        for project in service.list_projects():
             project_str = str(project).strip()
             if not project_str or project_str.startswith("bhm-surface-smoke-"):
                 continue
@@ -72,17 +70,14 @@ def resolve_retrieval_projects(
                     if count_fn(project=project_str, include_archived=False) <= 0:
                         continue
                 except Exception as exc:
-                    _LOGGER.warning(
-                        "multiproject candidate count failed for project=%s: %s",
-                        project_str,
-                        type(exc).__name__,
-                    )
+                    _LOGGER.warning("multiproject candidate count failed: %s", type(exc).__name__)
+                    continue
             projects.append(project_str)
         principal = configured_caller_principal()
         if principal is not None and not principal.all_projects:
             projects = [p for p in projects if p in principal.allowed_projects]
         return projects
-    return [str(p).strip() for p in requested_list if str(p).strip() != "*"]
+    return [str(p).strip() for p in requested or [] if str(p).strip()]
 
 
 def authorize_search_projects(projects: Iterable[str]) -> str | None:

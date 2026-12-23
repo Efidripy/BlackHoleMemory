@@ -137,8 +137,8 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($ExpectedToVersion) -and $toVersion -ne $ExpectedToVersion.TrimStart('v')) {
         throw "To archive version mismatch: expected $ExpectedToVersion, got $toVersion"
     }
-    if ($fromVersion -eq $toVersion) {
-        throw "From and To archives must have different release versions"
+    if ($fromVersion -notmatch '^\d+\.\d+\.\d+$' -or $toVersion -notmatch '^\d+\.\d+\.\d+$' -or [version]$fromVersion -ge [version]$toVersion) {
+        throw "To archive must be a newer semantic version than From archive"
     }
 
     $fromBundle = Extract-Bundle -Archive $fromPath -Destination $fromExtract
@@ -162,10 +162,19 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Runtime initializer failed: $($initOutput -join [Environment]::NewLine)"
     }
-    $qdrantSnapshot = Invoke-RestMethod -UseBasicParsing -Uri $QdrantCatalogUrl -TimeoutSec 15
+    $catalogUri = [Uri]$QdrantCatalogUrl
+    if ($catalogUri.Scheme -ne "http" -or -not $catalogUri.IsLoopback -or $catalogUri.UserInfo -or $catalogUri.Fragment) {
+        throw "Catalog probe requires a loopback HTTP URL."
+    }
+    $token = [Environment]::GetEnvironmentVariable('BHM_CALLER_TOKEN', 'Process')
+    if (-not $token) { $token = [Environment]::GetEnvironmentVariable('BHM_CALLER_TOKEN', 'User') }
+    if (-not $token -or $token.Trim().Length -lt 32) { throw "BHM_CALLER_TOKEN is unavailable" }
+    $headers = @{ Authorization = "Bearer $($token.Trim())"; 'X-BHM-Caller-Surface' = 'release-validator' }
+    $qdrantSnapshot = Invoke-RestMethod -UseBasicParsing -Uri $catalogUri -Headers $headers -MaximumRedirection 0 -TimeoutSec 15
     $qdrantSnapshotPath = Join-Path $runtimeRoot "qdrant-catalog.json"
     $qdrantSnapshot | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $qdrantSnapshotPath -Encoding UTF8
 
+    $originalDigest = Get-TreeDigest -Root $installRoot
     $stateBefore = Get-TreeDigest -Root $runtimeRoot
     Copy-Bundle -Source $installRoot -Destination $backupRoot
     foreach ($entry in @(Get-ChildItem -LiteralPath $toBundle -Force)) {
@@ -188,7 +197,7 @@ try {
     $rollbackVersion = Read-InstalledVersion -InstallRoot $installRoot
     $stateAfterRollback = Get-TreeDigest -Root $runtimeRoot
     $rollbackStatePreserved = $stateBefore -eq $stateAfterRollback
-    $rollbackSourceMatchesFrozen = -not (Test-Path -LiteralPath (Join-Path $installRoot "src"))
+    $rollbackSourceMatchesFrozen = (Get-TreeDigest -Root $installRoot) -eq $originalDigest
     $rollbackOk = $failureDetected -and $rollbackVersion -eq $fromVersion -and $rollbackStatePreserved -and $rollbackSourceMatchesFrozen
 
     $result = [pscustomobject]@{

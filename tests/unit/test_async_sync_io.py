@@ -42,52 +42,43 @@ class _TrackedConnection:
         self.connection.close()
 
 
-def test_advanced_search_does_not_freeze_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    main_thread_id = threading.get_ident()
-    worker_thread_ids: list[int] = []
+class _LoopProbe:
+    """Require the loop to respond while a synchronous worker is still blocked."""
 
+    def __init__(self) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.owner = threading.get_ident()
+        self.completed = False
+
+    def check(self) -> None:
+        assert threading.get_ident() != self.owner
+        acknowledged = threading.Event()
+        self.loop.call_soon_threadsafe(acknowledged.set)
+        assert acknowledged.wait(timeout=2), "Event loop blocked waiting for synchronous I/O"
+        self.completed = True
+
+
+def test_advanced_search_does_not_freeze_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     async def ready() -> None:
         return None
 
-    def blocking_search(request: bhm_app.MemoryAdvancedSearchRequest) -> tuple[list[dict], int]:
-        del request
-        worker_thread_ids.append(threading.get_ident())
-        time.sleep(0.15)
-        return [], 0
+    async def exercise() -> None:
+        probe = _LoopProbe()
 
-    monkeypatch.setattr(app_runtime, "_ensure_provider_warmup_ready", ready)
-    monkeypatch.setattr(app_retrieval, "_advanced_search_live_memories", blocking_search)
+        def blocking_search(request: bhm_app.MemoryAdvancedSearchRequest) -> tuple[list[dict], int]:
+            del request
+            probe.check()
+            return [], 0
 
-    async def exercise() -> int:
-        ticks: list[float] = []
-        started = time.perf_counter()
+        monkeypatch.setattr(app_runtime, "_ensure_provider_warmup_ready", ready)
+        monkeypatch.setattr(app_retrieval, "_advanced_search_live_memories", blocking_search)
+        response = await app_retrieval.bhm_search_advanced(
+            bhm_app.MemoryAdvancedSearchRequest(query="wl010", project="blackholememory", limit=5, offset=0)
+        )
+        assert response["total"] == 0
+        assert probe.completed
 
-        async def ticker() -> None:
-            while True:
-                ticks.append(time.perf_counter() - started)
-                await asyncio.sleep(0.005)
-
-        ticker_task = asyncio.create_task(ticker())
-        try:
-            response = await app_retrieval.bhm_search_advanced(
-                bhm_app.MemoryAdvancedSearchRequest(
-                    query="wl010",
-                    project="blackholememory",
-                    limit=5,
-                    offset=0,
-                )
-            )
-            assert response["total"] == 0
-        finally:
-            ticker_task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await ticker_task
-
-        return len(ticks)
-
-    tick_count = asyncio.run(exercise())
-    assert tick_count >= 10
-    assert worker_thread_ids and all(worker_id != main_thread_id for worker_id in worker_thread_ids)
+    asyncio.run(exercise())
     assert app_runtime._READ_BACKPRESSURE_ACTIVE == 0
     assert app_runtime._READ_BACKPRESSURE_WAITING == 0
 
@@ -118,44 +109,24 @@ def test_code_tools_status_does_not_run_index_reads_on_event_loop(
         monkeypatch.setattr(mod, "_public_code_root_id", lambda *args, **kwargs: "root-id")
         monkeypatch.setattr(mod, "_current_code_graph_snapshot", lambda *args, **kwargs: {})
 
-    def blocking_index_status(*args, **kwargs) -> dict:
-        del args, kwargs
-        time.sleep(0.15)
-        return {"status": "ready"}
+    async def exercise() -> None:
+        probe = _LoopProbe()
 
-    for mod in (code_tools_service, code_tools_service_index):
-        monkeypatch.setattr(mod, "repository_index_status", blocking_index_status)
+        def blocking_index_status(*args, **kwargs) -> dict:
+            del args, kwargs
+            probe.check()
+            return {"status": "ready"}
 
-    async def exercise() -> tuple[float, int]:
-        ticks: list[float] = []
-        started = time.perf_counter()
+        for mod in (code_tools_service, code_tools_service_index):
+            monkeypatch.setattr(mod, "repository_index_status", blocking_index_status)
 
-        async def ticker() -> None:
-            while True:
-                ticks.append(time.perf_counter() - started)
-                await asyncio.sleep(0.005)
+        response = await bhm_app.bhm_public_code_tools(
+            bhm_app.PublicCodeToolRequest(operation="status", project="demo", root="repo")
+        )
+        assert response["operation"] == "status"
+        assert probe.completed
 
-        ticker_task = asyncio.create_task(ticker())
-        try:
-            response = await bhm_app.bhm_public_code_tools(
-                bhm_app.PublicCodeToolRequest(
-                    operation="status",
-                    project="demo",
-                    root="repo",
-                )
-            )
-            assert response["operation"] == "status"
-        finally:
-            ticker_task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await ticker_task
-
-        gaps = [later - earlier for earlier, later in zip(ticks, ticks[1:])]
-        return max(gaps, default=0.0), len(ticks)
-
-    max_gap, tick_count = asyncio.run(exercise())
-    assert tick_count >= 10
-    assert max_gap < 0.08
+    asyncio.run(exercise())
     assert app_runtime._READ_BACKPRESSURE_ACTIVE == 0
     assert app_runtime._READ_BACKPRESSURE_WAITING == 0
 

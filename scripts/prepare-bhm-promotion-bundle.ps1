@@ -5,10 +5,12 @@ param(
     [string]$PythonPath = "",
     [string]$ReleaseNotesPath = "",
     [switch]$Force,
+    [ValidatePattern("^[a-fA-F0-9]{40}$")][string]$ExpectedSourceRevision,
     [switch]$AsJson
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $ExpectedSourceRevision) { throw "-ExpectedSourceRevision is required for promotion." }
 
 function Resolve-Python {
     param([string]$Candidate)
@@ -63,8 +65,11 @@ $archive = (Resolve-Path -LiteralPath $ReleaseArchive -ErrorAction Stop).Path
 $sidecar = "$archive.sha256"
 $verifyScript = Join-Path $repoRoot "scripts\verify-release-build.py"
 $trustScript = Join-Path $repoRoot "scripts\verify-release-trust.py"
+$versionManifest = Get-Content -LiteralPath (Join-Path $repoRoot "config\version-manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+$expectedVersion = "v$($versionManifest.release_version)"
+if ($expectedVersion -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid release version" }
 $notes = if ([string]::IsNullOrWhiteSpace($ReleaseNotesPath)) {
-    Join-Path $repoRoot "docs\releases\bhm-v1.7.1-release-notes.md"
+    Join-Path $repoRoot "docs\releases\bhm-$expectedVersion-release-notes.md"
 } else {
     (Resolve-Path -LiteralPath $ReleaseNotesPath -ErrorAction Stop).Path
 }
@@ -72,10 +77,10 @@ if (-not (Test-Path -LiteralPath $sidecar)) { throw "Release SHA-256 sidecar is 
 if (-not (Test-Path -LiteralPath $notes)) { throw "Release notes are missing: $notes" }
 
 $archiveVerification = Invoke-JsonScript -Python $python -Script $verifyScript -Arguments @(
-    "--archive", $archive, "--expected-version", "v1.7.1"
+    "--archive", $archive, "--expected-version", $expectedVersion
 )
 $trustVerification = Invoke-JsonScript -Python $python -Script $trustScript -Arguments @(
-    "--archive", $archive, "--expected-version", "v1.7.1"
+    "--archive", $archive, "--expected-version", $expectedVersion, "--expected-source-revision", $ExpectedSourceRevision
 )
 $output = Assert-OutputSafe -Path $OutputRoot
 $bundleRoot = Join-Path $output ("BHM-Promotion-v{0}" -f $archiveVerification.release_version)

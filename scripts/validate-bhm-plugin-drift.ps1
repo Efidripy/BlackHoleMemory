@@ -47,27 +47,6 @@ function Get-InventoryDigest {
     return (-join ($hash | ForEach-Object { $_.ToString("x2") }))
 }
 
-function Get-TargetDefinition {
-    param([string]$Id)
-    $definition = @($sourceConfig.generated_targets | Where-Object { $_.id -eq $Id }) | Select-Object -First 1
-    if ($null -eq $definition) { throw "Target '$Id' is missing from plugin-source.json" }
-    return $definition
-}
-
-function Expand-TargetValue {
-    param([Parameter(Mandatory = $true)][string]$Value)
-
-    return $Value.Replace('<workspace-root>', $WorkspaceRoot).Replace('<user-profile>', $UserProfileRoot).Replace('<version>', [string]$sourceManifest.version)
-}
-
-function Resolve-TargetRoot {
-    param([Parameter(Mandatory = $true)][object]$Target)
-
-    $expanded = Expand-TargetValue -Value ([string]$Target.root)
-    if ([IO.Path]::IsPathRooted($expanded)) { return $expanded }
-    return (Join-Path $WorkspaceRoot $expanded)
-}
-
 function Compare-Target {
     param(
         [string]$Id,
@@ -160,23 +139,18 @@ function Compare-Marketplace {
     }
 }
 
-$workspaceTarget = Get-TargetDefinition -Id "workspace-marketplace"
-$localTarget = Get-TargetDefinition -Id "codex-local"
-$cacheTarget = Get-TargetDefinition -Id "codex-cache"
-$workspaceRootConfigured = Resolve-TargetRoot -Target $workspaceTarget
-$workspacePlugin = Join-Path $workspaceRootConfigured (Expand-TargetValue -Value ([string]$workspaceTarget.plugin_path))
-$workspaceMarketplace = Join-Path $workspaceRootConfigured (Expand-TargetValue -Value ([string]$workspaceTarget.marketplace_path))
-$localRootConfigured = Resolve-TargetRoot -Target $localTarget
-$localPlugin = Join-Path $localRootConfigured (Expand-TargetValue -Value ([string]$localTarget.plugin_path))
-$cacheRootConfigured = Resolve-TargetRoot -Target $cacheTarget
-$cachePlugin = Join-Path $cacheRootConfigured (Expand-TargetValue -Value ([string]$cacheTarget.plugin_path))
+. (Join-Path $PSScriptRoot 'bhm-plugin-targets.ps1')
+$targetArgs = @{ Config = $sourceConfig; Version = $sourceManifest.version; WorkspaceRoot = $WorkspaceRoot; UserProfileRoot = $UserProfileRoot }
+$workspaceTarget = Resolve-BhmPluginTarget @targetArgs -Id 'workspace-marketplace'
+$localTarget = Resolve-BhmPluginTarget @targetArgs -Id 'codex-local'
+$cacheTarget = Resolve-BhmPluginTarget @targetArgs -Id 'codex-cache'
 
 $sourceInventory = Get-Inventory -Root $sourceRoot
 $targets = @(
-    Compare-Target -Id "workspace-marketplace" -Path $workspacePlugin -Required $true
-    Compare-Marketplace -Id "workspace-marketplace-manifest" -Path $workspaceMarketplace -Required $true
-    Compare-Target -Id "codex-local" -Path $localPlugin -Required $true
-    Compare-Target -Id "codex-cache" -Path $cachePlugin -Required ([bool]$RequireCache)
+    Compare-Target -Id "workspace-marketplace" -Path $workspaceTarget.plugin_path -Required $true
+    Compare-Marketplace -Id "workspace-marketplace-manifest" -Path $workspaceTarget.marketplace_path -Required $true
+    Compare-Target -Id "codex-local" -Path $localTarget.plugin_path -Required $true
+    Compare-Target -Id "codex-cache" -Path $cacheTarget.plugin_path -Required ([bool]$RequireCache)
 )
 
 $requiredFailures = @($targets | Where-Object { $_.required -and $_.status -ne "pass" })

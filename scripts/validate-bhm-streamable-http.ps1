@@ -12,7 +12,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
   $BaseUrl = Get-BhmRuntimeEndpoint -Name 'bhm_api' -RepoRoot $repoRoot
 }
-$credential = Initialize-BhmCallerCredential
+$null = Initialize-BhmCallerCredential -NoPersist
 $headers = @{ Authorization = "Bearer $env:BHM_CALLER_TOKEN" }
 
 $StreamableHttpTimeoutSec = 10

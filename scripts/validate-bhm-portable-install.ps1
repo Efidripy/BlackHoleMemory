@@ -65,7 +65,7 @@ function Get-JsonUrl {
         [Parameter(Mandatory = $true)][string]$Url,
         [Parameter(Mandatory = $true)][hashtable]$Headers
     )
-    return Invoke-RestMethod -UseBasicParsing -Uri $Url -Headers $Headers -TimeoutSec 5
+    return Invoke-RestMethod -UseBasicParsing -Uri $Url -Headers $Headers -MaximumRedirection 0 -TimeoutSec 5
 }
 
 function Get-ArchiveReleaseVersion {
@@ -240,7 +240,11 @@ try {
         if ([bool]$cutover.ok -and $slo.status -eq "healthy") { break }
         Start-Sleep -Milliseconds 500
     }
+    $expectedDatabase = [IO.Path]::GetFullPath((Join-Path $runtimeRoot "live-memory\memories.sqlite3"))
+    $process.Refresh()
     $authoritative = (
+        -not $process.HasExited -and
+        [string]$health.memory_store.database_path -eq $expectedDatabase -and
         $health.status -eq "healthy" -and
         $health.version -eq "bhm-v$releaseVersion-PURE" -and
         $health.memory_store.backend -eq "sqlite-authoritative" -and

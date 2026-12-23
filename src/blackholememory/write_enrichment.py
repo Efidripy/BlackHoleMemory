@@ -103,7 +103,8 @@ def generate_questions(title: str, content: str) -> list[str]:
         return []
     try:
         return _generate_questions(title, content, paid=True)
-    except Exception:
+    except Exception as exc:
+        _LOGGER.warning("doc2query provider failed: %s", type(exc).__name__)
         return []
 
 
@@ -173,27 +174,14 @@ def schedule_live_enrichment(
     *,
     upsert_fn: Callable[[list[dict[str, Any]]], Any] | None = None,
 ) -> threading.Thread | None:
-    """Schedule asynchronous doc2query enrichment for saved records.
-
-    If BHM_WRITE_DOC2QUERY is not '1', returns None without creating a thread.
-    Enrichment runs in a background daemon thread. If content is changed, the
-    records are re-upserted with identical ids, projects, and metadata.
-    Any error in the background thread is silently ignored without retries.
-    """
+    """Enrich eligible saved records in the background. Log only failure classes."""
     global _thread_count, _last_thread
 
     if not _enabled():
         return None
 
     try:
-        if isinstance(items, Mapping):
-            raw_items = [items]
-        else:
-            raw_items = list(items)
-
-        if not raw_items:
-            return None
-
+        raw_items = [items] if isinstance(items, Mapping) else items
         candidates = [
             copy.deepcopy(dict(item))
             for item in raw_items

@@ -184,34 +184,7 @@ function Get-BhmProcesses {
   }
 }
 
-function Start-BhmDetachedHidden {
-  param(
-    [Parameter(Mandatory = $true)][string]$FilePath,
-    [Parameter(Mandatory = $true)][string[]]$ArgumentList,
-    [Parameter(Mandatory = $true)][string]$WorkingDirectory,
-    [Parameter(Mandatory = $true)][string]$StdoutPath,
-    [Parameter(Mandatory = $true)][string]$StderrPath
-  )
-
-  # Keep the detached service hidden while retaining stdout/stderr for
-  # postmortem diagnosis.  The launcher telemetry log records request-level
-  # failures, while these two files capture uvicorn and application tracebacks.
-  # Start-Process handles the inherited environment correctly on the supported
-  # Windows launcher path and supports redirection without exposing secrets.
-  $stdoutParent = Split-Path -Parent $StdoutPath
-  $stderrParent = Split-Path -Parent $StderrPath
-  if ($stdoutParent) { New-Item -ItemType Directory -Force -Path $stdoutParent | Out-Null }
-  if ($stderrParent -and $stderrParent -ne $stdoutParent) { New-Item -ItemType Directory -Force -Path $stderrParent | Out-Null }
-  $argumentString = (($ArgumentList | ForEach-Object {
-      if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\\"') + '"' } else { $_ }
-    }) -join ' ')
-  Start-Process -FilePath $FilePath `
-    -ArgumentList $argumentString `
-    -WorkingDirectory $WorkingDirectory `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $StdoutPath `
-    -RedirectStandardError $StderrPath | Out-Null
-}
+. (Join-Path $repoRoot 'scripts\bhm-detached.ps1')
 
 function Get-BhmListeningProcessIds {
   $ids = @()
@@ -291,11 +264,9 @@ function Start-ProjectionSidecar {
     $sidecarStdout = Join-Path $sidecarLogRoot 'projection-sidecar.launcher.stdout.log'
     $sidecarStderr = Join-Path $sidecarLogRoot 'projection-sidecar.launcher.stderr.log'
     New-Item -ItemType Directory -Force -Path $sidecarLogRoot | Out-Null
-    Start-Process -FilePath 'powershell.exe' `
+    $null = Start-BhmDetachedHidden -FilePath 'powershell.exe' `
       -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $sidecarScript, '-Action', 'Start', '-NoWait') `
-      -WorkingDirectory $repoRoot -WindowStyle Hidden `
-      -RedirectStandardOutput $sidecarStdout `
-      -RedirectStandardError $sidecarStderr | Out-Null
+      -WorkingDirectory $repoRoot -StdoutPath $sidecarStdout -StderrPath $sidecarStderr
   } catch {
     Write-Warning "Projection sidecar start failed; BHM core remains authoritative: $($_.Exception.Message)"
   }
@@ -511,10 +482,8 @@ if ($LASTEXITCODE -ne 0) {
 $runtimeRoot = Join-Path $repoRoot '.runtime\bootstrap'
 $serviceStdout = Join-Path $runtimeRoot 'authoritative-service-stdout.log'
 $serviceStderr = Join-Path $runtimeRoot 'authoritative-service-stderr.log'
-$qdrantStdout = Join-Path $runtimeRoot 'authoritative-qdrant-stdout.log'
-$qdrantStderr = Join-Path $runtimeRoot 'authoritative-qdrant-stderr.log'
 New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
-Start-BhmDetachedHidden -FilePath 'powershell.exe' `
+$null = Start-BhmDetachedHidden -FilePath 'powershell.exe' `
   -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $serviceScript, '-SkipInstall', '-Authoritative') + $(if ($SemanticFusion) { @('-SemanticFusion') } else { @() })) `
   -WorkingDirectory $repoRoot -StdoutPath $serviceStdout -StderrPath $serviceStderr
 if ($NoWait) {
@@ -546,14 +515,26 @@ if (-not $result.ok) {
 # Qdrant is a rebuildable projection. Attempt recovery after the SQLite core
 # is live, but never roll the authoritative API back when Docker is absent.
 if (-not $SkipProjectionRecovery) {
-  $qdrantOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $qdrantScript -TimeoutSec $QdrantTimeoutSec 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    $qdrantOutput | Set-Content -LiteralPath $qdrantStderr -Encoding UTF8
-    Write-Warning "Qdrant projection recovery is pending; BHM core remains ready."
-  } else {
-    $qdrantOutput | Set-Content -LiteralPath $qdrantStdout -Encoding UTF8
+  $qdrantStdout = Join-Path $runtimeRoot 'authoritative-qdrant-stdout.log'
+  $qdrantStderr = Join-Path $runtimeRoot 'authoritative-qdrant-stderr.log'
+  $recovered = $false
+  try {
+    # Windows PowerShell can turn native stderr into a terminating error.
+    # Capture both streams and let the child exit code decide readiness.
+    $previousPreference = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $qdrantOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $qdrantScript -TimeoutSec $QdrantTimeoutSec 2>&1)
+      $recovered = ($LASTEXITCODE -eq 0)
+    } finally {
+      $ErrorActionPreference = $previousPreference
+    }
+    $logPath = if ($recovered) { $qdrantStdout } else { $qdrantStderr }
+    $qdrantOutput | Set-Content -LiteralPath $logPath -Encoding UTF8
+  } catch {
+    Write-Warning "Qdrant recovery or log capture failed: $($_.Exception.GetType().Name)"
   }
-
+  if (-not $recovered) { Write-Warning "Qdrant projection recovery is pending; BHM core remains ready." }
 }
 
 # `-SkipProjectionRecovery` skips the potentially expensive Docker/Qdrant

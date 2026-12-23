@@ -2,10 +2,12 @@
 param(
     [Parameter(Mandatory = $true)][string]$BundleRoot,
     [string]$PythonPath = "",
+    [ValidatePattern("^[a-fA-F0-9]{40}$")][string]$ExpectedSourceRevision,
     [switch]$AsJson
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $ExpectedSourceRevision) { throw "-ExpectedSourceRevision is required for promotion." }
 
 function Resolve-Python {
     param([string]$Candidate)
@@ -60,7 +62,7 @@ $releaseVerification = $null
 $trustVerification = $null
 if (Test-Path -LiteralPath $archivePath) {
     $releaseVerification = Invoke-JsonScript -Python $python -Script $verifyScript -Arguments @("--archive", $archivePath, "--expected-version", ("v" + [string]$manifest.release_version))
-    $trustVerification = Invoke-JsonScript -Python $python -Script $trustScript -Arguments @("--archive", $archivePath, "--expected-version", ("v" + [string]$manifest.release_version))
+    $trustVerification = Invoke-JsonScript -Python $python -Script $trustScript -Arguments @("--archive", $archivePath, "--expected-version", ("v" + [string]$manifest.release_version), "--expected-source-revision", $ExpectedSourceRevision)
     if (-not [bool]$releaseVerification.ok) { $failures += "release verifier returned not-ok" }
     if (-not [bool]$trustVerification.ok) { $failures += "trust verifier returned not-ok" }
     if ([string]$trustVerification.source_revision -ne [string]$manifest.source_revision) { $failures += "source revision mismatch" }
