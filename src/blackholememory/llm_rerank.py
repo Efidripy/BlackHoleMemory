@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from .rerank_cache import Grades, ScoreCache, score_key
+from .retrieval_budget import record_rerank_outcome
 from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, record_call, rerank_uses_paid
 
 
@@ -95,7 +96,7 @@ def _config() -> tuple[str, str, int, int, float] | None:
         timeout_s = float(_setting("BHM_LLM_RERANK_TIMEOUT_S", "12"))
     except (TypeError, ValueError):
         return None
-    if not 1 <= top_n <= 30 or concurrency < 1 or timeout_s <= 0:
+    if not 1 <= top_n <= 30 or concurrency < 1 or not math.isfinite(timeout_s) or timeout_s <= 0:
         return None
     return base_url.rstrip("/"), model, top_n, concurrency, timeout_s
 
@@ -363,7 +364,7 @@ async def _recorded_post(
             if isinstance(response_payload.get("model"), str) and response_payload["model"] != payload.get("model"):
                 raise ValueError("paid ECPA returned an unexpected model")
         result = parser(response)
-    except Exception:
+    except (asyncio.CancelledError, Exception):
         if paid:
             record_call("rerank", False, (time.perf_counter() - started) * 1000.0)
         raise
@@ -492,13 +493,27 @@ async def _request_score(
     return response
 
 
+def _record_failure(exc: BaseException) -> None:
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        record_rerank_outcome("timed_out", "provider_timeout")
+    else:
+        record_rerank_outcome("failed", "provider_error")
+
+
 async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rerank the first configured candidates, failing closed on every error."""
 
-    config = _config()
+    # The first paid configuration lookup may start a synchronous credential
+    # reader. Keep that cold path off the event loop so the search deadline holds.
+    if _setting("BHM_LLM_RERANK") == "1" and _setting("BHM_PAID_RERANK") == "1":
+        config = await asyncio.to_thread(_config)
+    else:
+        config = _config()
     if config is None or not hits:
+        record_rerank_outcome("disabled", "disabled")
         return hits if isinstance(hits, list) else list(hits)
     if _confident_head(hits):
+        record_rerank_outcome("skipped", "confident_head")
         return hits if isinstance(hits, list) else list(hits)
     base_url, model, top_n, concurrency, timeout_s = config
     selected = list(hits[:top_n])
@@ -564,7 +579,8 @@ async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[s
     if mode in {"listwise3", "listwise"}:
         try:
             grades = await _CACHE.get(key_for(selected), listwise_scores)
-        except Exception:
+        except Exception as exc:
+            _record_failure(exc)
             return list(hits)
     else:
         semaphore = asyncio.Semaphore(concurrency)
@@ -603,7 +619,9 @@ async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[s
             return (await _CACHE.get(key_for([hit]), compute))[0]
 
         results = await asyncio.gather(*(score_one(hit) for hit in selected), return_exceptions=True)
-        if any(isinstance(result, BaseException) for result in results):
+        failure = next((result for result in results if isinstance(result, BaseException)), None)
+        if failure is not None:
+            _record_failure(failure)
             return list(hits)
         grades = tuple(float(result) for result in results)
 

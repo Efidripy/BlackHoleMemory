@@ -1,4 +1,4 @@
-"""Keep optional query reranking inside the caller's HTTP deadline."""
+"""Bound the optional scorer separately from retrieval and the HTTP deadline."""
 
 from __future__ import annotations
 
@@ -6,12 +6,41 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 from .resource_limits import BHM_INTERNAL_HTTP_TIMEOUT_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
-# Reserve the last fifth for response projection, encoding and loopback transport.
-_RERANK_CUTOFF = BHM_INTERNAL_HTTP_TIMEOUT_SECONDS * 0.8
+# Leave response headroom even if an operator reduces the internal HTTP limit.
+_RERANK_CUTOFF = min(6.5, BHM_INTERNAL_HTTP_TIMEOUT_SECONDS * 0.8)
+_MODEL_BUDGET_SECONDS = 5.5
+
+
+@dataclass
+class _Run:
+    status: str = "completed"
+    reason: str = "ranked"
+    cache_hits: int = 0
+    cache_lookups: int = 0
+
+
+# Pointwise scorer tasks share the requesting call's counters. A shared model
+# call carries no request identifiers, text, or mutable result records here.
+_CURRENT: ContextVar[_Run | None] = ContextVar("rerank_run", default=None)
+
+
+def record_cache_access(*, hit: bool) -> None:
+    run = _CURRENT.get()
+    if run is not None:
+        run.cache_lookups += 1
+        run.cache_hits += int(hit)
+
+
+def record_rerank_outcome(status: str, reason: str) -> None:
+    run = _CURRENT.get()
+    if run is not None:
+        run.status, run.reason = status, reason
 
 
 async def rerank_in_budget(
@@ -19,17 +48,66 @@ async def rerank_in_budget(
     query: str,
     hits: list[dict],
     started: float,
+    *,
+    diagnostics: dict | None = None,
 ) -> list[dict]:
-    remaining = _RERANK_CUTOFF - (time.perf_counter() - started)
-    if remaining <= 0:
-        _LOGGER.warning("Search skipped optional reranking after retrieval consumed its deadline")
-        return hits
-    # Keep the original ranking and metadata intact even if a scorer is cancelled
-    # after partially annotating its candidates. External cancellation propagates.
-    candidates = [{**hit, "metadata": dict(hit.get("metadata") or {})} for hit in hits]
+    """Keep the original ranking on a missed deadline, propagating external cancellation."""
+    begin = time.perf_counter()
+    remaining = max(0.0, min(_MODEL_BUDGET_SECONDS, _RERANK_CUTOFF - (begin - started)))
+    run = _Run()
+    token = _CURRENT.set(run)
     try:
-        async with asyncio.timeout(remaining):
-            return await rerank(query, candidates)
-    except TimeoutError:
-        _LOGGER.warning("Optional reranking reached the search deadline, returning original ranking")
-        return hits
+        if not hits:
+            record_rerank_outcome("skipped", "empty")
+            return hits
+        if not remaining:
+            record_rerank_outcome("skipped", "budget_exhausted")
+            return hits
+        candidates = [
+            {**hit, "metadata": dict(hit.get("metadata") or {})} for hit in hits
+        ]
+        scope = asyncio.timeout(remaining)
+        try:
+            async with scope:
+                result = await rerank(query, candidates)
+            if scope.expired() or time.perf_counter() - begin > remaining:
+                record_rerank_outcome("timed_out", "deadline")
+                return hits
+            return result if run.status == "completed" else hits
+        except TimeoutError:
+            record_rerank_outcome(
+                "timed_out", "deadline" if scope.expired() else "provider_timeout"
+            )
+            return hits
+        except Exception:  # Keep authoritative hits on an optional provider failure.
+            record_rerank_outcome("failed", "provider_error")
+            return hits
+    except asyncio.CancelledError:
+        record_rerank_outcome("skipped", "cancelled")
+        raise
+    finally:
+        _CURRENT.reset(token)
+        elapsed_ms = round((time.perf_counter() - begin) * 1000, 3)
+        if run.status in {"timed_out", "failed"} or run.reason == "budget_exhausted":
+            _LOGGER.warning(
+                "Optional reranking %s (%s) after %.0f ms, returning original ranking",
+                run.status,
+                run.reason,
+                elapsed_ms,
+            )
+        if diagnostics is not None:
+            cached = (
+                run.cache_hits > 0
+                and run.cache_hits == run.cache_lookups
+                and run.status == "completed"
+            )
+            diagnostics.update(
+                enabled=run.status != "disabled",
+                status=run.status,
+                reason="cache_hit" if cached else run.reason,
+                duration_ms=elapsed_ms,
+                deadline_ms=round(remaining * 1000, 3),
+                cached=cached,
+                cache_hits=run.cache_hits,
+                cache_lookups=run.cache_lookups,
+            )

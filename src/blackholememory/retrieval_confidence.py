@@ -137,6 +137,8 @@ def assess_answerability(
     signals["possible_conflict"] = possible
     if evidence.missing_revision:
         return {"status": "none", "reason": "revision_not_found", "signals": signals}
+    if (memories[0].get("metadata") or {}).get("reviewed_relevance") and not (possible or evidence.conflicted):
+        return {"status": "weak", "reason": "reviewed_relevance", "signals": signals}
     if evidence.identifiers_match and evidence.top_overlap >= configured.confident_overlap:
         strong = top_score >= configured.confident_score
         exact = configured.confident_score <= AnswerabilityThresholds.confident_score and exact_consensus(

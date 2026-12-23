@@ -20,32 +20,16 @@ from . import app_runtime as rt
 from .app_runtime import ResponseTimeout, _env_float, _env_int
 from .config import settings
 from .retrieval_authority import current_metadata, with_conflicts
-from .knowledge_review import search_view
 from .retrieval_budget import rerank_in_budget
 from .retrieval_evidence import prioritize_revision
-from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS
-from .resource_limits import BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
-from .embedding_cache import EmbeddingCache
-from .embedding_cache import embedding_cache_key
-from .embedding_cache import embed_query_with_cache
-from .mem0_adapter import get_project_mem0_memory
-from .mem0_adapter import storage_runtime_state
+from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
+from .embedding_cache import EmbeddingCache, embedding_cache_key, embed_query_with_cache
+from .mem0_adapter import get_project_mem0_memory, storage_runtime_state
 from .project_registry import normalize_project_key
 from .retrieval_filters import build_candidate_filters
-from .exact_identifier_retrieval import ExactIdentifierIndex
-from .exact_identifier_retrieval import build_exact_identifier_hits
-from .exact_identifier_retrieval import exact_identifier_enabled
-from .exact_identifier_retrieval import exact_identifier_tokens
-from .typed_memory_contract import TypedMemoryContractUnavailable
-from .typed_memory_contract import typed_memory_capability_available
-from .typed_memory_contract import require_typed_memory_contract
-from .typed_memory_contract import typed_memory_contract_enabled
-from .temporal_contract import TemporalContractUnavailable
-from .temporal_contract import TemporalValidationError
-from .temporal_contract import normalize_temporal_fields
-from .temporal_contract import normalize_temporal_timestamp
-from .temporal_contract import require_temporal_contract
-from .temporal_contract import temporal_intent_requested
+from .exact_identifier_retrieval import ExactIdentifierIndex, build_exact_identifier_hits, exact_identifier_enabled, exact_identifier_tokens
+from .typed_memory_contract import TypedMemoryContractUnavailable, typed_memory_capability_available, require_typed_memory_contract, typed_memory_contract_enabled
+from .temporal_contract import TemporalContractUnavailable, TemporalValidationError, normalize_temporal_fields, normalize_temporal_timestamp, require_temporal_contract, temporal_intent_requested
 from . import app_core_memory_base as app_core
 from . import app_core_graph
 from . import app_core_hit
@@ -56,7 +40,7 @@ from .retrieval_rank_tuning import (
     search_include_checkpoints_enabled,
 )
 
-from . import llm_rerank
+from . import llm_rerank, retrieval_lessons
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -632,6 +616,7 @@ def _federated_contour_trace(
     embedding_enabled: bool,
     contours: Sequence[_TimedRetrievalContour],
     exact_enabled: bool,
+    rerank: dict | None = None,
 ) -> dict[str, Any]:
     """Return only non-sensitive timings for one completed read-only search."""
 
@@ -645,6 +630,8 @@ def _federated_contour_trace(
         }
         for contour in contours
     ]
+    if rerank and rerank.get("enabled"):
+        recorded.append({"name": "rerank", **rerank})
     if not exact_enabled:
         recorded.append({"name": "exact_identifier", "enabled": False, "status": "disabled", "duration_ms": 0.0})
     return {
@@ -998,8 +985,12 @@ async def federated_search(
         expanded = await app_core_hit._augment_hits_with_graph_expansion(filtered, project_name, now)
         if expanded is not filtered:
             filtered = await hydrate(expanded)
+    lesson = None
     if not (include_historical or temporal_filter_requested or include_archived):
-        filtered = search_view(filtered, project=project_name, hydrated=True)
+        lesson, filtered = await rt._run_bounded_read(
+            "bhm.search.lessons", retrieval_lessons.review_candidates, settings.runtime_dir, project_name,
+            query, filtered, _strict_retrieval_hits, filters,
+        )
     # Titles are display data. Feeding them into ranking changes the lexical order.
     titles = {}
     for hit in filtered:
@@ -1007,8 +998,12 @@ async def federated_search(
         metadata = hit["metadata"]
         titles[metadata["source_id"]] = metadata.pop("raw_title", None)
     ranked_hits = length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered))
+    rerank_trace = {}
     if include_rerank:
-        ranked_hits = await rerank_in_budget(llm_rerank.rerank_hits, query, ranked_hits, started)
+        ranked_hits = await rerank_in_budget(
+            llm_rerank.rerank_hits, query, ranked_hits, started, diagnostics=rerank_trace,
+        )
+    ranked_hits = retrieval_lessons.promote(ranked_hits, project_name, lesson)
     ranked_hits = cap_checkpoints_in_top(prioritize_revision(query, demote_near_duplicates(ranked_hits)))
     total = len(ranked_hits)
     trace_contours = [*results]
@@ -1029,6 +1024,6 @@ async def federated_search(
             embedding_duration_ms=embedding_duration_ms,
             embedding_enabled=bool(query.strip()),
             contours=trace_contours,
-            exact_enabled=exact_task is not None,
+            exact_enabled=exact_task is not None, rerank=rerank_trace,
         ),
     )

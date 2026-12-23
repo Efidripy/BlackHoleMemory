@@ -1,7 +1,8 @@
 """Bounded, content-free review of current project knowledge.
 
 A group is a read-time view. It neither alters the records nor authorizes a
-merge. Only single, complete claims can establish conflicting values.
+merge. Review compares explicit assertions within one scope and records the
+chronology of disagreements without endorsing either side.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from itertools import islice
 import re
 from typing import Any
 
+from .knowledge_claims import Claim, extract_claims
 from .retrieval_evidence import strip_questions
 from .temporal_contract import (
     TemporalValidationError,
@@ -48,38 +50,13 @@ _SCOPE = (
     "component",
     "domain",
 )
-_SETTING = re.compile(r"([\w][\w.-]{1,95})\s*=\s*([\w.-]{1,80})")
-_PORT = re.compile(
-    r"([\w.-]+(?: [\w.-]+){0,4}) (?:port|порт)\s*(?:[:=]|is|—)\s*(\d{1,5})", re.I
-)
-_STATUS = re.compile(
-    r"([\w.-]+(?: [\w.-]+){0,5}) (?:is )?(enabled|disabled|включ[её]н[аоы]?|выключ[её]н[аоы]?|отключ[её]н[аоы]?)",
-    re.I,
-)
-_CAVEAT = re.compile(
-    r"\b(?:if|when|was|were|not|until|previously|should|example|если|был[аои]?|ранее|пример|не|когда|нужно)\b",
-    re.I,
-)
-_SWITCHES = {
-    "on": "on",
-    "off": "off",
-    "true": "on",
-    "false": "off",
-    "enabled": "on",
-    "disabled": "off",
-}
-_GENERIC = {
-    "port",
-    "порт",
-    "version",
-    "status",
-    "name",
-    "project",
-    "host",
-    "path",
-    "id",
-    "value",
-    "state",
+
+_DECISIONS = {
+    "architecture",
+    "architectural-decision",
+    "decision-log",
+    "decision",
+    "adr",
 }
 
 
@@ -93,6 +70,8 @@ class _Entry:
     kind: tuple[str, ...]
     body: str
     disputed: bool
+    dated: bool
+    claims: tuple[Claim, ...]
 
     def reference(self) -> dict[str, Any]:
         return {
@@ -147,7 +126,8 @@ def _entry(record: Mapping[str, Any], project: str, now: datetime) -> _Entry | N
     raw = record.get("content") or record.get("memory")
     if not isinstance(raw, str) or len(raw) > _MAX_CHARS:
         return None
-    body = strip_questions(raw.replace("\r\n", "\n")).strip()
+    source = strip_questions(raw.replace("\r\n", "\n"))
+    body = source.strip()
     if not body:
         return None
     try:
@@ -160,7 +140,23 @@ def _entry(record: Mapping[str, Any], project: str, now: datetime) -> _Entry | N
         return None
     if observed and observed > now:
         return None
+    # Do not silently override an explicit local scope with a different tag.
+    if any(
+        record.get(k) is not None and meta.get(k) is not None and record[k] != meta[k]
+        for k in _SCOPE
+    ):
+        return None
     scope = tuple(str(field(k) or "").strip() for k in _SCOPE)
+    dated = (
+        observed is not None
+        and bool(field("observed_at"))
+        and field("observed_at_source")
+        in (
+            None,
+            "explicit",
+            "imported",
+        )
+    )
     return _Entry(
         identity,
         _id(field("revision_id") or field("current_revision_id")),
@@ -170,6 +166,8 @@ def _entry(record: Mapping[str, Any], project: str, now: datetime) -> _Entry | N
         kind,
         body,
         bool(field("open_temporal_conflict")),
+        dated,
+        extract_claims(source),
     )
 
 
@@ -194,44 +192,97 @@ def _collect(
     return eligible, min(count, _MAX_RECORDS), count > _MAX_RECORDS
 
 
-def _claim(body: str) -> tuple[str, str] | None:
-    """No bag-of-words negation or inference from a shared title."""
-    if len(body) > 200 or "\n" in body or _CAVEAT.search(body):
-        return None
-    text = body.removesuffix(".").strip()
-    if match := _STATUS.fullmatch(text):
-        subject, state = match.groups()
-        subject = subject.casefold().removesuffix(" is")
-        state = state.casefold()
-        return subject.casefold(), "on" if state.startswith(
-            "включ"
-        ) or state == "enabled" else "off"
-    if match := _PORT.fullmatch(text):
-        subject, port = match.groups()
-        if 0 < int(port) <= 65535:
-            return subject.casefold() + "_port", str(int(port))
-    if match := _SETTING.fullmatch(text):
-        key, value = match.groups()
-        if key.casefold() in _GENERIC or not any(c.isalpha() for c in key):
-            return None
-        if not any(c in key for c in "_.-") and value.casefold() not in _SWITCHES:
-            return None
-        return key.casefold(), _SWITCHES.get(value.casefold(), value)
-    return None
+@dataclass(frozen=True)
+class _Conflict:
+    kind: str
+    members: list[_Entry]
+    claims: dict[str, Claim]
 
 
-def _conflicts(entries: list[_Entry]) -> list[list[_Entry]]:
-    by_subject = defaultdict(lambda: defaultdict(list))
+def _conflicts(entries: list[_Entry]) -> list[_Conflict]:
+    by_subject = defaultdict(list)
     for item in entries:
-        claim = _claim(item.body)
-        if claim:
-            key, value = claim
-            by_subject[item.scope, key][value].append(item)
-    return [
-        [entry for bucket in values.values() for entry in bucket]
-        for values in by_subject.values()
-        if len(values) > 1
+        for claim in item.claims:
+            by_subject[item.scope, claim.kind, claim.subject].append((item, claim))
+    result = []
+    for (_, kind, _), rows in by_subject.items():
+        positive = {c.value for _, c in rows if not c.denied}
+        opposed = {c.value for _, c in rows if c.denied} & positive
+        if not opposed and len(positive) < 2:
+            continue
+        members = [(e, c) for e, c in rows if not c.denied or c.value in opposed]
+        result.append(
+            _Conflict(
+                kind, [e for e, _ in members], {e.identity: c for e, c in members}
+            )
+        )
+    return result
+
+
+def _disputed(conflicts: list[_Conflict]) -> set[str]:
+    return {entry.identity for group in conflicts for entry in group.members}
+
+
+def _opposed(a: Claim, b: Claim) -> bool:
+    if a.denied != b.denied:
+        return a.value == b.value
+    return not a.denied and a.value != b.value
+
+
+def _conflict_report(group: _Conflict) -> dict:
+    entries = group.members
+    claims = group.claims
+    # Timestamps of edits and imports with unknown provenance do not date a decision.
+    ordered = sorted(
+        entries,
+        key=lambda e: (
+            e.observed if e.dated else datetime.min.replace(tzinfo=timezone.utc),
+            e.identity,
+        ),
+    )
+    latest = ordered[-1]
+    claim = claims[latest.identity]
+    selected = ordered[-_MAX_REFS:]
+    if not any(_opposed(claim, claims[e.identity]) for e in selected):
+        selected[0] = next(
+            e for e in reversed(ordered) if _opposed(claim, claims[e.identity])
+        )
+    # A later assertion is evidence for review only. Ties, unverified dates
+    # and open temporal disputes prevent even a tentative staleness label.
+    dated = all(
+        e.dated and not e.disputed and _DECISIONS.intersection(e.kind) for e in entries
+    )
+    outdated = []
+    if dated and all(
+        claims[e.identity].value == claim.value
+        and claims[e.identity].denied == claim.denied
+        for e in entries
+        if e.observed == latest.observed
+    ):
+        outdated = [
+            e.identity
+            for e in selected
+            if e.observed < latest.observed and _opposed(claim, claims[e.identity])
+        ]
+    timeline = [
+        {
+            **e.reference(),
+            "observed_at": e.observed.isoformat() if e.dated else None,
+            "line": claims[e.identity].line,
+        }
+        for e in selected
     ]
+    return {
+        "reason": "incompatible_explicit_values",
+        "claim_type": group.kind,
+        "review_required": True,
+        "member_count": len(entries),
+        "member_ids": [e.identity for e in reversed(selected)],
+        "sources": list(reversed(timeline)),
+        "timeline": timeline,
+        "possible_outdated_ids": outdated,
+        "truncated": len(entries) > _MAX_REFS,
+    }
 
 
 def conflicting_memory_ids(
@@ -239,7 +290,7 @@ def conflicting_memory_ids(
 ) -> set[str]:
     """Return all sides of high-precision conflicts in the supplied search pool."""
     entries, _, _ = _collect(records, project)
-    return {entry.identity for group in _conflicts(entries) for entry in group}
+    return _disputed(_conflicts(entries))
 
 
 def _ordered(group: list[_Entry]) -> list[_Entry]:
@@ -285,13 +336,13 @@ def _patterns(entries: list[_Entry]) -> list[list[_Entry]]:
 
 
 def _duplicate_groups(entries, conflicts):
-    disputed = {e.identity for group in conflicts for e in group}
+    disputed = _disputed(conflicts)
     healthy = _ordered(
         [e for e in entries if not e.disputed and e.identity not in disputed]
     )
     by_body = defaultdict(list)
     for item in healthy:
-        if (len(item.body) >= 12 and len(item.body.split()) >= 2) or _claim(item.body):
+        if (len(item.body) >= 12 and len(item.body.split()) >= 2) or item.claims:
             by_body[item.scope, item.kind, item.body].append(item)
     duplicates = [bucket for bucket in by_body.values() if len(bucket) > 1]
     return healthy, duplicates
@@ -310,7 +361,7 @@ def search_view(
     source = (item["_review_record"] for item in records) if hydrated else records
     entries, _, _ = _collect(source, project)
     conflicts = _conflicts(entries)
-    disputed = {e.identity for group in conflicts for e in group}
+    disputed = _disputed(conflicts)
     _, duplicates = _duplicate_groups(entries, conflicts)
     canonical = {}
     groups = {}
@@ -375,9 +426,11 @@ def review_knowledge(
     for group in groups:
         group["canonical_id"] = group["member_ids"][0]
         group["history"] = list(reversed(group["sources"]))
+    conflicts.sort(key=lambda c: (-len(c.members), c.kind, sorted(c.claims)))
+    evidence = [_conflict_report(group) for group in conflicts[:limit]]
     output = {
         "groups": groups,
-        "conflicts": reports(conflicts, "incompatible_explicit_values"),
+        "conflicts": evidence,
         "patterns": reports(patterns, "repeated_statement"),
     }
     summary = {
@@ -387,6 +440,9 @@ def review_knowledge(
         "duplicate_groups": len(duplicates),
         "duplicate_records": sum(len(group) - 1 for group in duplicates),
         "conflict_groups": len(conflicts),
+        "reported_outdated_candidates": len(
+            {key for group in evidence for key in group["possible_outdated_ids"]}
+        ),
         "pattern_groups": len(patterns),
     }
     return {

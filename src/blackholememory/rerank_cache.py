@@ -12,6 +12,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .retrieval_budget import record_cache_access
+
 Grades = tuple[float, ...]
 
 
@@ -97,7 +99,9 @@ class ScoreCache:
             cached = self._values.pop(key, None)
             if cached is not None and time.monotonic() < cached[0]:
                 self._values[key] = cached
+                record_cache_access(hit=True)
                 return cached[1]
+            record_cache_access(hit=False)
             flight = self._pending.get(slot)
             if flight is None and len(self._pending) < self._capacity:
                 flight = _Flight(loop.create_task(compute()))

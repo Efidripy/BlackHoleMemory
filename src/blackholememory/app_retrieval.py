@@ -152,7 +152,7 @@ def _advanced_search_live_memories(request: MemoryAdvancedSearchRequest) -> tupl
     ordered = [record for _, record in candidates]
     window, total = search_window(
         rt._memory_service, project, ordered, request.offset, request.limit,
-        review=bool(query) and not (history.include_historical or request.include_archived
+        query=query, review=bool(query) and not (history.include_historical or request.include_archived
                 or request.as_of or request.valid_from or request.valid_to or request.include_temporal_unknown),
     )
     _emit_memory_pulses_from_records(window)

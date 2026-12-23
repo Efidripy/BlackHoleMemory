@@ -1,8 +1,6 @@
 """Content-free observability receipt for the canonical retrieval path.
 
-The builder records only deterministic route/count/filter signals already
-available to the caller.  It never receives a query, memory content, IDs,
-paths or model scores and cannot alter retrieval policy.
+The builder records bounded timings and route counts without query text or memory IDs.
 """
 
 from __future__ import annotations
@@ -13,9 +11,9 @@ from typing import Any, Iterable, Mapping
 
 SCHEMA_VERSION = "bhm.retrieval-query-plan.v1"
 _ALLOWED_ORIGINS = frozenset({"LOCAL", "GLOBAL"})
-_ALLOWED_ROUTES = frozenset({"vector", "exact-identifier", "alias"})
-_ALLOWED_CONTOUR_NAMES = frozenset({"local_vector", "global_vector", "exact_identifier", "alias"})
-_ALLOWED_CONTOUR_STATUS = frozenset({"completed", "failed", "timed_out", "disabled"})
+_ALLOWED_ROUTES = frozenset({"vector", "exact-identifier", "alias", "lesson"})
+_ALLOWED_CONTOUR_NAMES = frozenset({"local_vector", "global_vector", "exact_identifier", "alias", "rerank"})
+_ALLOWED_CONTOUR_STATUS = frozenset({"completed", "failed", "timed_out", "disabled", "skipped"})
 
 
 def _bounded_count(value: object, *, maximum: int = 200) -> int:
@@ -64,6 +62,7 @@ def _contour_timing_stage(trace: Mapping[str, Any] | None) -> dict[str, Any] | N
         contours.append(
             {
                 "name": name,
+                **({"cached": bool(raw_contour.get("cached"))} if name == "rerank" else {}),
                 "enabled": bool(raw_contour.get("enabled")),
                 "status": status,
                 "duration_ms": _bounded_duration_ms(raw_contour.get("duration_ms")),

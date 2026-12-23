@@ -49,6 +49,7 @@ def with_conflicts(service: Any, project: str, records: list[dict]) -> list[dict
             "possible_conflict",
             "consolidation",
             "no_direct_answer",
+            "reviewed_relevance",
         ):
             metadata.pop(key, None)
         if identity in conflicts:
@@ -60,7 +61,12 @@ def with_conflicts(service: Any, project: str, records: list[dict]) -> list[dict
 def current_metadata(hit: dict, record: dict) -> dict:
     """Keep ranking hints but replace the public record fields from SQLite."""
     metadata = dict(hit.get("metadata") or {})
-    for key in ("possible_conflict", "consolidation", "no_direct_answer"):
+    for key in (
+        "possible_conflict",
+        "consolidation",
+        "no_direct_answer",
+        "reviewed_relevance",
+    ):
         metadata.pop(key, None)
     canonical = record.get("metadata") or {}
     for key in (
@@ -113,6 +119,7 @@ def search_window(
     limit: int,
     *,
     review: bool,
+    query: str = "",
 ):
     """Review eligible current records before slicing. Preserve history and large result sets."""
     start = max(offset, 0)
@@ -123,6 +130,13 @@ def search_window(
         current = search_view(
             with_conflicts(service_factory(), project, records), project=project
         )
+        if query:
+            from .config import settings
+            from .retrieval_lessons import lookup, promote
+
+            current = promote(
+                current, project, lookup(settings.runtime_dir, project, query)
+            )
         return current[start:end], len(current)
     window = records[start:end]
     return (with_conflicts(service_factory(), project, window) if window else []), len(
