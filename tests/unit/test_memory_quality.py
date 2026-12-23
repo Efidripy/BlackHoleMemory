@@ -317,3 +317,34 @@ def test_vector_deadline_has_specific_stage_and_no_private_details(monkeypatch, 
     assert app_core_fallback._fallback_grace_stage(caught.value) == "retrieval_contour"
     assert "private query text" not in caplog.text
     assert "TimeoutError" in caplog.text
+
+
+def test_optional_rerank_preserves_candidates_on_deadline_and_propagates_cancellation(monkeypatch):
+    import time
+    from blackholememory import retrieval_budget
+
+    hits = [{"id": "m1", "metadata": {"source_id": "m1"}}]
+
+    async def exercise():
+        entered = asyncio.Event()
+        async def slow(query, candidates):
+            entered.set()
+            candidates[0]["metadata"]["llm_rerank_score"] = 10
+            await asyncio.Event().wait()
+
+        run = retrieval_budget.rerank_in_budget
+        assert await run(slow, "query", hits, time.perf_counter() - 60) == hits
+        assert not entered.is_set()
+        monkeypatch.setattr(retrieval_budget, "_RERANK_CUTOFF", 0.05)
+        result = await run(slow, "query", hits, time.perf_counter())
+        assert entered.is_set()
+        assert result == [{"id": "m1", "metadata": {"source_id": "m1"}}]
+        entered.clear()
+        monkeypatch.setattr(retrieval_budget, "_RERANK_CUTOFF", 2)
+        task = asyncio.create_task(run(slow, "query", hits, time.perf_counter()))
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())

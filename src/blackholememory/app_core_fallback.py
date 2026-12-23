@@ -20,6 +20,7 @@ from . import app_runtime as rt
 from .app_runtime import ResponseTimeout, _env_float, _env_int
 from .config import settings
 from .retrieval_authority import current_metadata, with_conflicts
+from .retrieval_budget import rerank_in_budget
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS
 from .resource_limits import BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache
@@ -1005,7 +1006,7 @@ async def federated_search(
         titles[metadata["source_id"]] = metadata.pop("raw_title", None)
     ranked_hits = length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered))
     if include_rerank:
-        ranked_hits = await llm_rerank.rerank_hits(query, ranked_hits)
+        ranked_hits = await rerank_in_budget(llm_rerank.rerank_hits, query, ranked_hits, started)
     ranked_hits = cap_checkpoints_in_top(demote_near_duplicates(ranked_hits))
     total = len(ranked_hits)
     trace_contours = [*results]

@@ -15,6 +15,7 @@ from .caller_auth import authorize_projects, configured_caller_principal
 from . import llm_rerank
 from .memory_search_compact import apply_abstain, finalize_search_response
 from .retrieval_confidence import assess_answerability
+from .retrieval_budget import rerank_in_budget
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -220,6 +221,7 @@ async def execute_multiproject_search(
     history: Any,
     dependencies: Any,
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     await dependencies.ensure_provider_warmup_ready()
 
     async def search_one(project: str) -> list[dict[str, Any]]:
@@ -273,8 +275,7 @@ async def execute_multiproject_search(
     response["offset"] = 0
     memories = list(response.get("memories") or [])
     try:
-        reranked = await llm_rerank.rerank_hits(request.query, memories)
-        memories = list(reranked)
+        memories = await rerank_in_budget(llm_rerank.rerank_hits, request.query, memories, started)
     except Exception as exc:  # reranking is optional and must not lose retrieval results
         _LOGGER.warning("multiproject rerank failed (%s)", type(exc).__name__)
     response["memories"] = memories[: response["limit"]]
