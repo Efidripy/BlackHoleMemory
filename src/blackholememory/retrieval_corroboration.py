@@ -60,46 +60,65 @@ def protect_joint_leader(hits: list[dict]) -> list[dict]:
             type(score) in (int, float)
             and 0.6 <= score <= 1
             and score - leader >= 0.05
-            and not meta.get("open_temporal_conflict")
-            and not meta.get("possible_conflict")
-            and not meta.get("no_direct_answer")
+            and _eligible(meta)
         ):
             return [hit, *hits[:index], *hits[index + 1 :]]
     return hits
 
 
-def preserve_consensus(hits: list[dict]) -> list[dict]:
-    """Keep one jointly supported candidate when a model displaces all of them.
+def _eligible(meta: Mapping[str, Any]) -> bool:
+    return not any(
+        meta.get(key)
+        for key in ("no_direct_answer", "possible_conflict", "open_temporal_conflict")
+    )
 
-    Never change the winner or pull in ungraded items from the long tail.
-    The best worst rank avoids a single strong channel masking a poor second one.
-    """
-    if len(hits) <= 3:
+
+def _direct_tie(hits: list[dict]) -> list[dict]:
+    """Resolve adjacent direct-answer grades using two independent first ranks."""
+    first, second = (hit.get("metadata") or {} for hit in hits[:2])
+    grades = (first.get("llm_rerank_score"), second.get("llm_rerank_score"))
+    if (
+        all(type(g) in (float, int) and 5 <= g <= 10 for g in grades)
+        and 0 <= grades[0] - grades[1] <= 0.5
+        and second.get("semantic_rank") == second.get("lexical_rank") == 1
+        and (first.get("semantic_rank"), first.get("lexical_rank")) != (1, 1)
+        and _eligible(second)
+        and _eligible(first)
+    ):
+        return [hits[1], hits[0], *hits[2:]]
+    return hits
+
+
+def preserve_consensus(hits: list[dict]) -> list[dict]:
+    """Retain a jointly supported result if the scorer displaced all of them."""
+    if len(hits) < 2:
         return hits
+    hits = _direct_tie(hits)
     candidates = []
     for index, hit in enumerate(hits[:10]):
         meta = hit.get("metadata") or {}
         grade = meta.get("llm_rerank_score")
-        if type(grade) not in (int, float) or not 4 <= grade <= 10:
+        if type(grade) not in (int, float) or not 4 < grade <= 10:
             continue
         ranks = (meta.get("semantic_rank"), meta.get("lexical_rank"))
         if not all(type(rank) is int and 1 <= rank <= 8 for rank in ranks):
             continue
-        if index < 3:
+        if index < 2:
             return hits
-        if not any(
-            meta.get(key)
-            for key in (
-                "no_direct_answer",
-                "possible_conflict",
-                "open_temporal_conflict",
-            )
-        ):
+        if _eligible(meta):
             candidates.append((max(ranks), sum(ranks), index))
+        if index == 2:
+            break
     if not candidates:
         return hits
     index = min(candidates)[2]
-    return [*hits[:2], hits[index], *hits[2:index], *hits[index + 1 :]]
+    # Only displace the runner-up if neither search independently supports it.
+    runner_up = hits[1].get("metadata") or {}
+    ranks = (runner_up.get("semantic_rank"), runner_up.get("lexical_rank"))
+    slot = 1 if all(type(rank) is int and rank > 8 for rank in ranks) else 2
+    if index == slot:
+        return hits
+    return [*hits[:slot], hits[index], *hits[slot:index], *hits[index + 1 :]]
 
 
 def corroborated(

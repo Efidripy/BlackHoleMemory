@@ -109,6 +109,22 @@ def test_joint_leader_protected_before_optional_rerank_without_overriding_close_
     assert protect_joint_leader([preferred, leader])[0] is preferred
 
 
+def test_joint_winner_breaks_near_ties_only_for_direct_answers():
+    first = hit(semantic_rank=2, lexical_rank=14, llm_rerank_score=9)
+    second = hit(lexical_rank=1, llm_rerank_score=8.7)
+    assert preserve_consensus([first, second]) == [second, first]
+    for grade in (8, 4.6, None):
+        second["metadata"]["llm_rerank_score"] = grade
+        assert preserve_consensus([first, second]) == [first, second]
+
+
+def test_runner_up_with_no_channel_support_can_yield_to_joint_evidence():
+    first = hit(semantic_rank=1, lexical_rank=14, llm_rerank_score=10)
+    second = hit(semantic_rank=12, lexical_rank=11, llm_rerank_score=9)
+    joint = hit(semantic_rank=2, lexical_rank=4, llm_rerank_score=4.6)
+    assert preserve_consensus([first, second, joint]) == [first, joint, second]
+
+
 def test_model_can_reorder_but_not_displace_every_two_channel_match():
     rows = [
         hit(semantic_rank=i, lexical_rank=15, llm_rerank_score=10) for i in range(1, 4)
