@@ -14,8 +14,7 @@ from .config import settings
 from .embedding_reuse import search_with_precomputed_embedding
 from .mem0_adapter import decay_lambda_for_payload
 from .mem0_adapter import ensure_decay_metadata
-from .mem0_adapter import get_global_core_memory
-from .mem0_adapter import get_project_mem0_memory
+from .mem0_adapter import get_global_core_memory, get_project_mem0_memory
 from .mem0_adapter import get_qdrant_client, qdrant_models
 from .mem0_adapter import global_collection_name
 from .mem0_adapter import lexical_score
@@ -701,6 +700,7 @@ def _search_memory_collection(
             embedding_model=settings.mem0_embedding_model,
             vector_dimensions=settings.mem0_embedding_dims,
             distance="Cosine",
+            reuse_verified_rows=True,
         )
         if route.collection_name is None:
             raise ProjectionRouteUnavailable(

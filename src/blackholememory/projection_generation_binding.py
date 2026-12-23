@@ -17,8 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .filesystem_boundaries import assert_safe_path
-from .memory_repository import MemoryRepositoryError
-from .memory_repository import PROJECTION_GENERATION_BINDING_SCHEMA_VERSION
+from .memory_repository import MemoryRepositoryError, PROJECTION_GENERATION_BINDING_SCHEMA_VERSION
 
 _BINDING_REQUIRED = frozenset(
     {
@@ -528,6 +527,7 @@ def resolve_projection_route(
     embedding_model: str,
     vector_dimensions: int,
     distance: str,
+    reuse_verified_rows: bool = False,
 ) -> ProjectionCollectionRoute:
     """Resolve a local collection without reopening retired legacy fallback; source drift remains an operator-visible warning."""
 
@@ -556,14 +556,13 @@ def resolve_projection_route(
     try:
         from .memory_repository import SQLiteMemoryRepository
 
-        repository = SQLiteMemoryRepository(database)
-        memories = []
-        for item in group:
-            memories.extend(repository.list_memories(project=item.project, include_archived=True, include_tombstoned=True, limit=10_000))
+        from .projection_search_basis import source_digest
 
-
-
-        if _generation_source_basis_digest(memories) != candidate.source_basis_digest:
+        actual = source_digest(
+            SQLiteMemoryRepository(database), [item.project for item in group],
+            _generation_source_basis_digest, reuse_verified_rows=reuse_verified_rows,
+        )
+        if actual != candidate.source_basis_digest:
             return ProjectionCollectionRoute(candidate.target_collection, "binding_active_source_drift", False)
     except Exception:  # broad: return fail-closed route when source inspection is unavailable
         return ProjectionCollectionRoute(None, "binding_source_unavailable", False)
