@@ -1,6 +1,6 @@
 param(
     [string]$BaseUrl = '',
-    [string]$WorkspaceRoot = "<WORKSPACE_ROOT>",
+    [string]$WorkspaceRoot = '',
     [switch]$AsJson
 )
 
@@ -176,9 +176,14 @@ function Get-ActiveConfigRetiredInstructions {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$resolvedWorkspaceRoot = if ([string]::IsNullOrWhiteSpace($WorkspaceRoot)) {
+    Split-Path -Parent (Split-Path -Parent $repoRoot)
+} else {
+    (Resolve-Path -LiteralPath $WorkspaceRoot).Path
+}
 $runtimeRoots = @(
-    (Join-Path $WorkspaceRoot "workspace\control\scripts\shared"),
-    (Join-Path $WorkspaceRoot "workspace\tools\codex-plugins\plugins\bhm-codex-connector"),
+    (Join-Path $resolvedWorkspaceRoot "workspace\control\scripts\shared"),
+    (Join-Path $resolvedWorkspaceRoot "workspace\tools\codex-plugins\plugins\bhm-codex-connector"),
     (Join-Path $repoRoot "src"),
     (Join-Path $repoRoot "scripts"),
     (Join-Path $repoRoot "plugins")
@@ -188,8 +193,8 @@ $forbiddenRouteMatches = @(Get-ForbiddenRouteMatches -Roots $runtimeRoots)
 Add-Check -Name "forbidden_route_absence" -Ok ($forbiddenRouteMatches.Count -eq 0) -Detail "Executable normal-runtime files must not reference retired routes." -Evidence $forbiddenRouteMatches
 
 $activeConfigPaths = @(
-    (Join-Path $WorkspaceRoot ".claude\settings.json"),
-    (Join-Path $WorkspaceRoot ".codex\config.toml"),
+    (Join-Path $resolvedWorkspaceRoot ".claude\settings.json"),
+    (Join-Path $resolvedWorkspaceRoot ".codex\config.toml"),
     (Join-Path $env:USERPROFILE ".claude\settings.json"),
     (Join-Path $env:USERPROFILE ".codex\config.toml")
 )
@@ -197,7 +202,7 @@ $retiredInstructions = @(Get-ActiveConfigRetiredInstructions -Paths $activeConfi
 Add-Check -Name "active_config_bhm_first" -Ok ($retiredInstructions.Count -eq 0) -Detail "Active agent configuration must not instruct agents to use AgentMemory." -Evidence $retiredInstructions
 
 $forbiddenNamedSharedScripts = @()
-$sharedScripts = Join-Path $WorkspaceRoot "workspace\control\scripts\shared"
+$sharedScripts = Join-Path $resolvedWorkspaceRoot "workspace\control\scripts\shared"
 if (Test-Path -LiteralPath $sharedScripts) {
     $forbiddenNamedSharedScripts = @(
         Get-ChildItem -LiteralPath $sharedScripts -File -ErrorAction SilentlyContinue |
