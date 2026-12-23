@@ -193,20 +193,24 @@ function Start-BhmDetachedHidden {
     [Parameter(Mandatory = $true)][string]$StderrPath
   )
 
-  # PowerShell Start-Process can fail before launch when the inherited Windows
-  # environment contains both Path and PATH. ShellExecute delegates the
-  # environment handoff to Windows and avoids that case without copying or
-  # logging credentials.
-  $psi = [System.Diagnostics.ProcessStartInfo]::new()
-  $psi.FileName = $FilePath
-  $psi.Arguments = (($ArgumentList | ForEach-Object {
+  # Keep the detached service hidden while retaining stdout/stderr for
+  # postmortem diagnosis.  The launcher telemetry log records request-level
+  # failures, while these two files capture uvicorn and application tracebacks.
+  # Start-Process handles the inherited environment correctly on the supported
+  # Windows launcher path and supports redirection without exposing secrets.
+  $stdoutParent = Split-Path -Parent $StdoutPath
+  $stderrParent = Split-Path -Parent $StderrPath
+  if ($stdoutParent) { New-Item -ItemType Directory -Force -Path $stdoutParent | Out-Null }
+  if ($stderrParent -and $stderrParent -ne $stdoutParent) { New-Item -ItemType Directory -Force -Path $stderrParent | Out-Null }
+  $argumentString = (($ArgumentList | ForEach-Object {
       if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\\"') + '"' } else { $_ }
     }) -join ' ')
-  $psi.WorkingDirectory = $WorkingDirectory
-  $psi.UseShellExecute = $true
-  $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
-  $psi.Verb = ''
-  [System.Diagnostics.Process]::Start($psi) | Out-Null
+  Start-Process -FilePath $FilePath `
+    -ArgumentList $argumentString `
+    -WorkingDirectory $WorkingDirectory `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $StdoutPath `
+    -RedirectStandardError $StderrPath | Out-Null
 }
 
 function Get-BhmListeningProcessIds {
