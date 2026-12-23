@@ -61,6 +61,22 @@ def test_requeue_preview_is_read_only_and_reports_error_counts(tmp_path, monkeyp
     assert before == after
 
 
+def test_requeue_script_supports_a_bounded_event_allowlist(tmp_path):
+    database = _database(tmp_path / "memories.sqlite3")
+    script = SCRIPTS_ROOT / "requeue-bhm-dead-letters.py"
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("bounded_requeue_script", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    selected, error = module._read_dead_letters(database, ["evt-b"])
+    assert error is None
+    assert selected == ["evt-b"]
+    assert module._event_digest(selected) != module._event_digest(["evt-a", "evt-b"])
+
+
 def test_requeue_apply_requeues_after_backup(tmp_path, monkeypatch):
     database = _database(tmp_path / "memories.sqlite3")
     _patch_operator_paths(monkeypatch, database, tmp_path)

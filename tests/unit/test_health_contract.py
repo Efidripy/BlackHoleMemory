@@ -190,3 +190,38 @@ def test_health_slo_ages_old_terminal_hook_failures_without_deleting_history():
     assert result["observed"]["hook_queue_failed"] == 0
     assert result["observed"]["hook_queue_failed_total"] == 7
     assert result["observed"]["hook_queue_failed_historical"] == 7
+
+
+def test_health_slo_ages_old_projection_dead_letters_and_exposes_warn_metadata():
+    result = health_slo_payload(
+        budgets={
+            "hook_queue_pending": 100,
+            "hook_queue_failed": 0,
+            "hook_queue_oldest_age_ms": 30_000,
+            "projection_pending": 0,
+            "projection_failed": 0,
+            "require_provider_ready": True,
+        },
+        ready={"ok": True, "storage": {"ready": True}},
+        cutover={"ok": True},
+        provider_warmup={"ready": True},
+        queue_status={"pending": 0, "counts": {"failed": 0}, "oldestQueuedAgeMs": 0},
+        outbox={
+            "pending": 0,
+            "processing": 0,
+            "failed": 0,
+            "dead_letter": 4,
+            "dead_letter_recent": 0,
+            "dead_letter_historical": 4,
+            "dead_letter_failure_grace_seconds": 3600,
+            "oldest_dead_letter_age_ms": 28_800_000,
+        },
+        service="BlackHoleMemory",
+        generated_at="2026-12-23T08:00:00Z",
+    )
+
+    assert result["status"] == "healthy"
+    assert result["observed"]["projection_failed"] == 0
+    assert result["observed"]["projection_failed_total"] == 4
+    assert result["observed"]["projection_failed_historical"] == 4
+    assert result["warnings"][0]["code"] == "historical_projection_dead_letters"

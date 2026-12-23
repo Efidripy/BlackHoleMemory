@@ -153,6 +153,22 @@ def health_slo_payload(
     service: str,
     generated_at: str,
 ) -> dict[str, Any]:
+    dead_letter_total = int(outbox.get("dead_letter") or 0)
+    dead_letter_recent = int(outbox.get("dead_letter_recent", dead_letter_total) or 0)
+    dead_letter_historical = int(
+        outbox.get("dead_letter_historical", max(dead_letter_total - dead_letter_recent, 0)) or 0
+    )
+    projection_failed_total = int(outbox.get("failed") or 0) + dead_letter_total
+    projection_failed_recent = int(outbox.get("failed") or 0) + dead_letter_recent
+    warnings: list[dict[str, Any]] = []
+    if dead_letter_historical > 0:
+        warnings.append(
+            {
+                "code": "historical_projection_dead_letters",
+                "count": dead_letter_historical,
+                "message": "Historical projection dead letters are retained for audit and aged out of the active SLO.",
+            }
+        )
     observed = {
         "runtime_ready": bool(ready.get("ok")),
         "cutover_ready": bool(cutover.get("ok")),
@@ -169,7 +185,12 @@ def health_slo_payload(
         "hook_queue_failure_grace_seconds": float(queue_status.get("failureGraceSeconds") or 0),
         "hook_queue_oldest_age_ms": int(queue_status.get("oldestQueuedAgeMs") or 0),
         "projection_pending": int(outbox.get("pending") or 0) + int(outbox.get("processing") or 0),
-        "projection_failed": int(outbox.get("failed") or 0) + int(outbox.get("dead_letter") or 0),
+        "projection_failed": projection_failed_recent,
+        "projection_failed_recent": projection_failed_recent,
+        "projection_failed_total": projection_failed_total,
+        "projection_failed_historical": dead_letter_historical,
+        "projection_failure_grace_seconds": float(outbox.get("dead_letter_failure_grace_seconds") or 0),
+        "projection_oldest_dead_letter_age_ms": int(outbox.get("oldest_dead_letter_age_ms") or 0),
         "outbox": dict(outbox),
     }
     checks = {
@@ -193,4 +214,5 @@ def health_slo_payload(
         "budgets": dict(budgets),
         "observed": observed,
         "checks": checks,
+        "warnings": warnings,
     }

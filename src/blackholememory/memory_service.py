@@ -9,8 +9,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import sqlite3
 from collections.abc import Iterable
+from datetime import datetime
+from datetime import timezone
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -535,7 +538,7 @@ class SQLiteMemoryService:
         result = lifecycle.restore(memory, reason=reason)
         return result.memory.to_record()
 
-    def outbox_status(self) -> dict[str, int]:
+    def outbox_status(self) -> dict[str, Any]:
         """Return bounded transactional-outbox counts for health/SLO views."""
 
         self._ensure_ready(verify_integrity=False)
@@ -550,8 +553,34 @@ class SQLiteMemoryService:
             rows = connection.execute(
                 "SELECT status, COUNT(*) FROM memory_outbox GROUP BY status"
             ).fetchall()
+            dead_letter_rows = connection.execute(
+                "SELECT created_at, updated_at FROM memory_outbox WHERE status = 'dead_letter'"
+            ).fetchall()
         counts = {str(status): int(count) for status, count in rows}
         for status in ("pending", "processing", "failed", "dead_letter", "completed"):
             counts.setdefault(status, 0)
         counts["total"] = sum(counts.values())
+        try:
+            grace_seconds = max(float(os.environ.get("BHM_PROJECTION_FAILURE_GRACE_SECONDS", "3600")), 0.0)
+        except (TypeError, ValueError):
+            grace_seconds = 3600.0
+        now = datetime.now(timezone.utc)
+        dead_letter_recent = 0
+        oldest_dead_letter_age_ms = 0
+        for created_at, updated_at in dead_letter_rows:
+            raw_timestamp = str(updated_at or created_at or "")
+            try:
+                failed_at = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+                if failed_at.tzinfo is None:
+                    failed_at = failed_at.replace(tzinfo=timezone.utc)
+                age_ms = max(int((now - failed_at.astimezone(timezone.utc)).total_seconds() * 1000), 0)
+            except (TypeError, ValueError, OverflowError):
+                age_ms = 0
+            oldest_dead_letter_age_ms = max(oldest_dead_letter_age_ms, age_ms)
+            if age_ms <= int(grace_seconds * 1000):
+                dead_letter_recent += 1
+        counts["dead_letter_recent"] = dead_letter_recent
+        counts["dead_letter_historical"] = max(counts["dead_letter"] - dead_letter_recent, 0)
+        counts["dead_letter_failure_grace_seconds"] = grace_seconds
+        counts["oldest_dead_letter_age_ms"] = oldest_dead_letter_age_ms
         return counts
