@@ -123,3 +123,23 @@ def test_names_cannot_be_substituted_by_high_model_grades(name):
     rows = [hit("id", "Restart the Atlas service from its dashboard.", grade=10)]
     assert missing_subjects(q, rows)
     assert evaluate(SimpleNamespace(query=q), rows)["status"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("subject", "text"),
+    [
+        ("Redis-сервера", "Redis server is configured."),
+        ("RPC-методов", "Проверка RPC-метода завершена."),
+        ("CloudWorker-модуля", "CloudWorker module is installed."),
+        ("StartOffline", "The -StartOffline flag enables local mode."),
+    ],
+)
+def test_russian_descriptors_and_option_prefixes_preserve_the_subject(subject, text):
+    query = f"Какие настройки у {subject}?"
+    assert not missing_subjects(query, [hit("x", text)])
+    assert missing_subjects(query, [hit("y", "Unrelated server settings.")])
+
+
+@pytest.mark.parametrize("subject", ["Redis-Lite", "Redis-42", "Redis-Восток", "«Redis-сервис»"])
+def test_literal_compounds_still_require_the_complete_name(subject):
+    assert missing_subjects(f"Где настройки {subject}?", [hit("x", "Redis service.")])

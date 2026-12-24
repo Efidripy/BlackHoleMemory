@@ -15,6 +15,7 @@ from .retrieval_language import (
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
 _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{2,48})+\b")
+_RU_DESCRIPTOR = re.compile(r"([A-Z][A-Za-z]{1,48})-[а-яё]{3,48}")
 _QUOTED_NAME = re.compile(r'["«“`]([A-Za-zА-Яа-яЁё][\w-]{2,64})["»”`]')
 _IDENTIFIER = re.compile(
     r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[\w-]*|[A-Z][a-z]+(?:[A-Z][a-z]+)+)(?![\w-])"
@@ -38,15 +39,13 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     identifiers.update(value.casefold() for value in _QUOTED_NAME.findall(query))
     # Product-like hyphenated names must occur as a whole. A match for
     # either component alone can otherwise be mistaken for a known subject.
-    identifiers.update(
-        name.casefold()
-        for name in _COMPOUND.findall(query)
-        if "-" in name
-        and (
-            any(c.isdigit() for c in name)
-            or name[0].isupper()
-        )
-    )
+    for name in _COMPOUND.findall(query):
+        if "-" not in name or not (name[0].isupper() or any(c.isdigit() for c in name)):
+            continue
+        # A Russian noun inflects independently of a Latin name (e.g. Redis-сервер).
+        # Explicitly quoted names above still require the complete literal.
+        descriptor = _RU_DESCRIPTOR.fullmatch(name)
+        identifiers.add((descriptor[1] if descriptor else name).casefold())
     # A named policy or product with a numeric suffix is one identifier.
     # Common topic words nearby cannot supply its missing name.
     identifiers.update(
@@ -54,11 +53,14 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
         for value in re.findall(r"(?<![\w.-])[A-Z][A-Za-z]{4,}\d{1,8}(?![\w.-])", query)
     )
     if identifiers:
-        present = {
-            word.casefold()
-            for hit in memories
-            for word in re.findall(r"[\w-]+", _text(hit))
-        }
+        present = set()
+        for hit in memories:
+            for word in re.findall(r"[\w-]+", _text(hit)):
+                # Command options can include a leading dash in the source.
+                literal = word.lstrip("-")
+                present.add(literal.casefold())
+                if descriptor := _RU_DESCRIPTOR.fullmatch(literal):
+                    present.add(descriptor[1].casefold())
         if identifiers - present:
             return True
     return False
