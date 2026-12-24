@@ -103,3 +103,20 @@ def test_rejects_misattribution(part, sentence):
 )
 def test_pass_count_is_local_to_the_subject(sentence, expected):
     assert assertion_matches("How many tests passed for Atlas?", sentence) is expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "95%",
+        "95 %",
+        "17 minutes ago",
+        "1.5 hours ago",
+        "12,5 процента",
+        "17 секунд назад",
+    ],
+)
+def test_elapsed_time_and_percentages_are_not_test_counts(value):
+    assert not assertion_matches(
+        "How many tests passed for Atlas?", f"Atlas tests passed {value}."
+    )

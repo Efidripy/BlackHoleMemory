@@ -470,3 +470,51 @@ def test_release_comparison_needs_each_measurement_in_its_own_scope():
     assert evaluate(request, [left])["reason"] == "incomplete_comparison"
     right["metadata"]["project"] = "other"
     assert evaluate(request, [left, right])["status"] == "none"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Из чего в мае решили получать список компонентов?",
+        "Какие метрики показывал отчёт 12 января?",
+        "Как обошлись с дубликатами в отчёте от 3 февраля?",
+        "Содержала ли проверка от 14 марта примеры запросов?",
+        "Что должен делать сервис согласно проверке от 7 августа?",
+        "Какой механизм сохранял данные при выпуске версии 1.4?",
+        "Какие файлы оставили без изменений, когда вынесли настройки?",
+    ],
+)
+def test_dated_action_can_recover_history_but_never_override_caller(query):
+    original = Request(query=query, project="demo")
+    planned, history, inferred = plan_scope(original)
+    assert inferred and history.include_historical
+    assert planned.project == original.project and not planned.include_archived
+    for explicit in (
+        {"history_scope": "current"},
+        {"include_historical": False},
+        {"freshness_days": 7},
+    ):
+        scoped = Request(query=query, project="demo", **explicit)
+        assert plan_scope(scoped)[0] is scoped and not plan_scope(scoped)[2]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Какой журнал выбрать для обновления от 14 мая?",
+        "Как сделать новый канал при выпуске?",
+        "Как сейчас работает служба согласно отчёту от 7 августа?",
+        "Где смотреть сводку, когда добавили проверку?",
+        "Какие параметры выбрать для будущего запуска в декабре 2030?",
+        "Нужен ли каталог для экспорта в следующем месяце?",
+        "Где найти файл review_12_августа.md?",
+    ],
+)
+def test_date_or_unanchored_subordinate_action_is_not_history(query):
+    assert not historical_question(query)
+
+
+def test_calendar_reference_does_not_override_real_intent():
+    assert historical_question("Почему раньше решили отложить выпуск на завтра?")
+    assert historical_question("What was originally planned for next week?")
+    assert not historical_question("Как открыть файл по результатам аудита от 7 августа?")

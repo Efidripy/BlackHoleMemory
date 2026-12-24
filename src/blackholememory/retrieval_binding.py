@@ -36,7 +36,8 @@ _PASS_QUERY = re.compile(r"\b(?:passed|прошл[оаи]|пройден\w*)\b",
 _PASS_COUNT = re.compile(
     r"(?<![\w./-])\d+(?:/\d+)?\s+(?:(?:tests?|checks?|тест\w*|провер\w*)\s+)?"
     r"(?:passed|pass|прошл[оаи]|пройден\w*)\b|"
-    r"\b(?:passed|прошл[оаи]|пройден\w*)\s*[:=]?\s*\d+\b(?![./]\d)",
+    r"\b(?:passed|прошл[оаи]|пройден\w*)\s*[:=]?\s*\d+(?:/\d+)?\b"
+    r"(?=\s*(?:(?:tests?|checks?|тест\w*|провер\w*)\b|[.!;,](?!\d)|$))",
     re.I,
 )
 _DURATION = re.compile(r"\b(?:тайм-?аут\w*|timeouts?|how long|сколько времени)\b", re.I)

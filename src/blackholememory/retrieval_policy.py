@@ -44,10 +44,10 @@ _HISTORY_ANCHOR = re.compile(
     r"20\d\d(?:-\d\d-\d\d)?|\d{1,2}\.\d{1,2}\.\d{4})\b"
 )
 _EVENT = re.compile(
-    r"\b(?:почему|зачем|когда|как|чем|что|кто|куда|откуда|како\w+|каки\w+|какую|где|сколько|скольких|скольким|why|when|what|how|which|where|who)\b"
+    r"\b(?:почему|зачем|когда|как|чем|чего|чему|что|кто|кого|кому|куда|откуда|како\w+|каки\w+|какую|где|сколько|скольких|скольким|why|when|what|how|which|where|who)\b"
 )
 _ACTION = re.compile(
-    r"\b(?:решили|сделали|заменили|добавили|меняли|переименовали|изменил\w*|выбрали|"
+    r"\b(?:решили|сделали|вынесли|заменили|добавили|меняли|переименовали|изменил\w*|выбрали|"
     r"отказались|перешли|ввели|исправили|объединили|реализовали|закрепили|утвердили|"
     r"был[аои]?|работал[аои]?|использовал\w*|сохранили|потребовал\w*|понадобил\w*|"
     r"проверял\w*|устранили|выпустили|оставили|выяснили|отличал\w*|поменял\w*|"
@@ -82,8 +82,21 @@ _EVENT_FRAME = re.compile(
 )
 _PAST_VERB = re.compile(
     r"\b(?:[а-я]{3,}(?:ал|ил|ял|ел|нул)(?:[ио](?:сь)?|[аи]сь|ся)|"
+    r"(?:реагировал|поддерживал|обрабатывал|менял|показывал|сохранял|разрешал|"
+    r"выполнял|переносил|возвращал|фиксировал|включал|занимал|сообщал|проверял|"
+    r"содержал|застревал|запускал|отклонял|распространял|восстанавливал)(?:[аои])?(?:ся|сь)?|"
+    r"обошлись|разобрались|справились|"
     r"стал[аои]?|удалось|смогли|вошли|нашли|внесли|принесли|ввели|"
     r"задал[аои]?|был[аои]?|пришлось|изменилось|достигли)\b"
+)
+_FUTURE_REQUEST = re.compile(
+    r"\b(?:будущ\w+|предстоящ\w+|завтра|планируется|запланирован\w*|"
+    r"следующ\w+ (?:месяц\w*|год\w*|недел\w*)|upcoming|tomorrow|next (?:week|month|year))\b"
+)
+_PAST_QUESTION = re.compile(r"\b[а-я]{3,}л[аои]?(?:ся|сь)? ли\b")
+_DATED_REFERENCE = re.compile(
+    r"\b(?:согласно|по итогам|по результатам|по данным)\s+(?:проверки|проверке|аудит[ау]|"
+    r"отчет[ау]|обзор[ау]|испытаний|решени[яю])\b|\bпринят(?:ому|ой|ом|ым|ого)\b"
 )
 
 
@@ -94,19 +107,42 @@ def historical_question(query: str) -> bool:
     text = " ".join(query.casefold().replace("ё", "е").split())
     # A past-tense subordinate clause often describes the setup of a current
     # problem. Do not let it switch every other clause to session history.
+    if _FUTURE_REQUEST.search(text) and not _PAST.search(text):
+        return False
     month = bool(_MONTH.search(text))
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
-    if split_parts(query) and not anchored:
+    parts = split_parts(query)
+    if parts and not anchored:
+        # A past event may itself be described by a subordinate clause.
+        # Each side must have its own past action, never just a current request.
+        if (
+            len(parts) == 2
+            and parts[1].casefold().startswith("когда ")
+            and not _PRESENT.search(text)
+            and _EVENT.search(parts[0].casefold())
+            and all(_ACTION.search(part.casefold()) for part in parts)
+        ):
+            return True
         return False
     if _PAST.search(text):
         return True
+    dated_reference = (
+        month
+        and _DATED_REFERENCE.search(text)
+        and re.search(
+            r"\b(?:должен|должна|должны|обязан|обязана|обязаны|требовал[аои]?|достаточно ли)\b",
+            text,
+        )
+    )
+    event = _EVENT.search(text) or (month and _PAST_QUESTION.search(text))
     return bool(
         not _PRESENT.search(text)
-        and _EVENT.search(text)
+        and (event or (dated_reference and " ли " in text))
         and (
             _ACTION.search(text)
             or (anchored and _PAST_VERB.search(text))
+            or dated_reference
             or _MONTH_PHRASE.search(text)
         )
     )

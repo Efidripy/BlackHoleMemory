@@ -89,11 +89,12 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
         )
     if not names:
         return False
-    for hit in memories[:3]:
-        words = set(re.findall(r"[a-z]+", _text(hit).casefold()))
-        if names & words:
-            return False
-    return True
+    # A result mentioning only one named system cannot establish a relationship
+    # to another, absent one. Distinct records may supply the two names.
+    present = {
+        word for hit in memories[:5] for word in re.findall(r"[a-z]+", _text(hit).casefold())
+    }
+    return not names.issubset(present)
 
 
 def protect_joint_leader(hits: list[dict]) -> list[dict]:

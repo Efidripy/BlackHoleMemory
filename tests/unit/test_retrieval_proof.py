@@ -170,3 +170,15 @@ def test_compact_keeps_two_supported_clauses_in_one_record():
     assert item["snippet"] == text and not item["has_more"]
     short = compact_search_response(raw, snippet_chars=32)["memories"][0]
     assert short["snippet"] == "Orion logs are stored on disk." and short["has_more"]
+
+
+def test_multiple_named_subjects_require_all_names_but_allow_complementary_sources():
+    q = "Какая база Atlas хранит состояние сервиса Nova?"
+    rows = [hit("x", "Atlas stores the service state.", grade=10)]
+    assert missing_subjects(q, rows)
+    assert evaluate(SimpleNamespace(query=q), rows)["status"] == "none"
+    rows.append(hit("y", "Nova persists state in Atlas."))
+    assert not missing_subjects(q, rows)
+    assert not missing_subjects("Где логи Atlas и метрики Nova?", [
+        hit("x", "Atlas logs are on disk."), hit("y", "Nova metrics are local.")
+    ])
