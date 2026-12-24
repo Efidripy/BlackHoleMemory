@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ...resource_limits import BHM_RERANKED_PATHS, BHM_SEARCH_HTTP_TIMEOUT_SECONDS
 from ._common import *  # noqa: F401,F403
 from ._common import _context_title, _normalize_search_payload, _repo_root
 from .swarm_tools import _normalize_sandbox_result
@@ -125,11 +126,10 @@ class BHMRestClient:
         if not is_local_endpoint(normalized):
             raise ValueError("BHM internal endpoint must be loopback/private")
         self.base_url = normalized
-        self.timeout = _bounded_agent_http_timeout(timeout, upper_bound=BHM_INTERNAL_HTTP_TIMEOUT_SECONDS)
+        self._search_timeout = _bounded_agent_http_timeout(timeout, upper_bound=BHM_SEARCH_HTTP_TIMEOUT_SECONDS)
+        self.timeout = min(self._search_timeout, float(BHM_INTERNAL_HTTP_TIMEOUT_SECONDS))
 
     def post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        import sys
-
         owner = sys.modules.get("blackholememory.agents.developer_agent")
         token_provider = getattr(owner, "configured_caller_token", configured_caller_token)
         caller_token = token_provider()
@@ -137,7 +137,7 @@ class BHMRestClient:
             raise RuntimeError("BHM caller credential is unavailable")
         with httpx.Client(
             base_url=self.base_url,
-            timeout=self.timeout,
+            timeout=self._search_timeout if path in BHM_RERANKED_PATHS else self.timeout,
             headers={"Authorization": f"Bearer {caller_token}"},
             trust_env=False,
             follow_redirects=False,

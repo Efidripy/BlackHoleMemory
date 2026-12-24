@@ -6,6 +6,7 @@ import asyncio
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from blackholememory import llm_rerank as llm
 from blackholememory import retrieval_budget as budget
 from blackholememory.rerank_cache import ScoreCache
+from blackholememory.resource_limits import BHM_SEARCH_HTTP_TIMEOUT_SECONDS
 
 
 def _hits():
@@ -61,6 +63,7 @@ def model(monkeypatch):
 
 
 def test_total_cutoff_and_model_cap_are_separate(monkeypatch):
+    monkeypatch.delenv("BHM_LLM_RERANK_TIMEOUT_S", raising=False)
     calls = []
 
     async def rank(query, hits):
@@ -69,13 +72,88 @@ def test_total_cutoff_and_model_cap_are_separate(monkeypatch):
 
     trace = {}
     assert asyncio.run(_run(rank, trace))[0]["id"] == "second"
-    assert trace["deadline_ms"] == 5500 and trace["reason"] == "ranked"
-    assert asyncio.run(_run(rank, trace, age=5))[0]["id"] == "second"
+    assert trace["deadline_ms"] == 15_000 and trace["reason"] == "ranked"
+    assert 15 < budget._RERANK_CUTOFF < BHM_SEARCH_HTTP_TIMEOUT_SECONDS
+    assert asyncio.run(_run(rank, trace, age=budget._RERANK_CUTOFF - 1.5))[0]["id"] == "second"
     assert 0 < trace["deadline_ms"] <= 1500
-    assert asyncio.run(_run(rank, trace, age=7)) == _hits()
+    assert asyncio.run(_run(rank, trace, age=budget._RERANK_CUTOFF + 1)) == _hits()
     assert trace["reason"] == "budget_exhausted" and not trace["deadline_ms"]
     assert asyncio.run(_run(rank, trace, hits=[])) == []
     assert trace["reason"] == "empty" and len(calls) == 2
+
+
+@pytest.mark.parametrize("configured, expected", [("15", 15), ("2.75", 2.75), ("999", 15)])
+def test_model_and_outer_deadline_share_one_cap(monkeypatch, configured, expected):
+    monkeypatch.setenv("BHM_LLM_RERANK_TIMEOUT_S", configured)
+    monkeypatch.setenv("BHM_LLM_RERANK", "1")
+    monkeypatch.setenv("BHM_LLM_RERANK_BASE_URL", "https://mock.invalid/v1")
+    monkeypatch.setenv("BHM_LLM_RERANK_MODEL", "fixture")
+    monkeypatch.setattr(llm, "rerank_uses_paid", lambda: False)
+    assert llm._config()[-1] == expected
+
+    async def rank(query, hits):
+        return hits[::-1]
+
+    trace = {}
+    assert asyncio.run(_run(rank, trace))[0]["id"] == "second"
+    assert trace["deadline_ms"] == expected * 1000
+
+
+@pytest.mark.parametrize("value", ["not-a-number", "", "inf", "-inf", "NaN", "0", "-1"])
+def test_invalid_timeout_never_starts_scoring(monkeypatch, value):
+    monkeypatch.setenv("BHM_LLM_RERANK_TIMEOUT_S", value)
+
+    async def unexpected(*args):
+        pytest.fail("invalid timeout must not dispatch")
+
+    trace = {}
+    assert asyncio.run(_run(unexpected, trace)) == _hits()
+    assert not trace["enabled"] and trace["reason"] == "invalid_timeout"
+    assert trace["deadline_ms"] == 0
+
+
+@pytest.mark.parametrize("elapsed, accepted", [(14.5, True), (15.0, False)])
+def test_slow_result_checked_against_wall_clock_before_timer_runs(monkeypatch, elapsed, accepted):
+    monkeypatch.setenv("BHM_LLM_RERANK_TIMEOUT_S", "15")
+    now = 100.0
+    monkeypatch.setattr(budget, "time", SimpleNamespace(perf_counter=lambda: now))
+
+    async def slow(query, hits):
+        nonlocal now
+        now += elapsed
+        return hits[::-1]
+
+    trace = {}
+    result = asyncio.run(budget.rerank_in_budget(slow, "query", _hits(), now - 4, diagnostics=trace))
+    assert trace["duration_ms"] == elapsed * 1000
+    assert trace["reason"] == ("ranked" if accepted else "deadline")
+    assert result == (_hits()[::-1] if accepted else _hits())
+
+
+def test_external_cancellation_stops_shared_work_without_caching(model, monkeypatch):
+    monkeypatch.setenv("BHM_LLM_RERANK_TIMEOUT_S", "15")
+
+    async def exercise():
+        entered, stopped = asyncio.Event(), asyncio.Event()
+
+        async def pending(*args):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        monkeypatch.setattr(llm, "_request_listwise3", pending)
+        trace = {}
+        task = asyncio.create_task(_run(llm.rerank_hits, trace))
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(stopped.wait(), 1)
+        assert trace["reason"] == "cancelled" and not model._values and not model._pending
+
+    asyncio.run(exercise())
 
 
 def test_deadline_cancels_last_waiter_and_retry_can_cache_success(model, monkeypatch):

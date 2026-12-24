@@ -17,6 +17,7 @@ _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "
 _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{2,48})+\b")
 _RU_DESCRIPTOR = re.compile(r"([A-Z][A-Za-z]{1,48})-[а-яё]{3,48}")
 _QUOTED_NAME = re.compile(r'["«“`]([A-Za-zА-Яа-яЁё][\w-]{2,64})["»”`]')
+_DOTTED = re.compile(r"(?<![\w.-])[A-Za-z][\w-]*\d(?:\.\d+)+(?![\w-]|\.\w)")
 _IDENTIFIER = re.compile(
     r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[\w-]*|[A-Z][a-z]+(?:[A-Z][a-z]+)+)(?![\w-])"
 )
@@ -33,6 +34,11 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     """Check all literal names, including two-part PascalCase product names."""
     if len(query) > 512:
         return False
+    dotted = {name.casefold() for name in _DOTTED.findall(query)}
+    if dotted and not dotted.issubset(
+        name.casefold() for hit in memories for name in _DOTTED.findall(_text(hit))
+    ):
+        return True
     identifiers = {name.casefold() for name in _IDENTIFIER.findall(query)} - {
         "blackholememory"
     }
@@ -45,7 +51,8 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
         # A Russian noun inflects independently of a Latin name (e.g. Redis-сервер).
         # Explicitly quoted names above still require the complete literal.
         descriptor = _RU_DESCRIPTOR.fullmatch(name)
-        identifiers.add((descriptor[1] if descriptor else name).casefold())
+        if not descriptor or descriptor[1].casefold() not in _GENERIC:
+            identifiers.add((descriptor[1] if descriptor else name).casefold())
     # A named policy or product with a numeric suffix is one identifier.
     # Common topic words nearby cannot supply its missing name.
     identifiers.update(

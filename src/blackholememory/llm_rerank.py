@@ -18,7 +18,7 @@ from .rerank_parsing import _parse_listwise, _parse_listwise3
 from .rerank_passages import focused_passage
 from .retrieval_evidence import _tokens
 from .rerank_cache import Grades, ScoreCache, score_key
-from .retrieval_budget import record_rerank_outcome
+from .retrieval_budget import model_timeout_seconds, record_rerank_outcome
 from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, record_call, rerank_uses_paid
 
 
@@ -116,10 +116,10 @@ def _config() -> tuple[str, str, int, int, float] | None:
         default_n = "10" if _setting("BHM_LLM_RERANK_MODE", "listwise3") == "listwise3" else "15"
         top_n = int(_setting("BHM_LLM_RERANK_TOP_N", default_n))
         concurrency = int(_setting("BHM_LLM_RERANK_CONCURRENCY", "5"))
-        timeout_s = float(_setting("BHM_LLM_RERANK_TIMEOUT_S", "12"))
     except (TypeError, ValueError):
         return None
-    if not 1 <= top_n <= 30 or concurrency < 1 or not math.isfinite(timeout_s) or timeout_s <= 0:
+    timeout_s = model_timeout_seconds()
+    if not 1 <= top_n <= 30 or concurrency < 1 or timeout_s is None:
         return None
     return base_url.rstrip("/"), model, top_n, concurrency, timeout_s
 

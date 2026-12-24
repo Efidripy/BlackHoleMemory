@@ -231,6 +231,7 @@ def test_ttl_and_lru(monkeypatch):
 def test_result_after_wall_deadline_cannot_warm_cache(monkeypatch):
     from types import SimpleNamespace
 
+    monkeypatch.setenv("BHM_LLM_RERANK_TIMEOUT_S", "9")
     cache = rerank_cache.ScoreCache()
     clock = [1.0]
     monkeypatch.setattr(

@@ -14,6 +14,8 @@ from .retrieval_language import (
 )
 from .retrieval_evidence import strip_questions
 from .retrieval_binding import _BREAK, assertion_matches
+from .retrieval_measurements import measurement_request, measurement_span
+from .retrieval_readings import check_request, check_span, inherit_metric
 from .retrieval_supporting import (
     _APPENDIX as _SEARCH_TERMS,
     _HEADER,
@@ -50,6 +52,10 @@ def split_parts(query: str) -> list[str]:
     """Require explicit clause boundaries. Bare conjunctions may join names."""
     if not query or len(query) > 1024:
         return []
+    # Keep reported facts attached to the verb ("verify that ...").
+    query = re.sub(
+        r"(?i)\b((?:убед|убежда|провер|подтверд|выясн)\w+),\s+(?=что\b)", r"\1 ", query
+    )
     parts = [
         part.strip(" \t\r\n.,?!;")
         for part in _BOUNDARY.split(query.strip().rstrip("?;"), maxsplit=_MAX_PARTS)
@@ -254,6 +260,8 @@ def _coverage(
     parts: list[str], records: list[dict]
 ) -> list[dict[int, tuple[int, int]]]:
     """One source must support a clause, including what distinguishes it."""
+    parts = inherit_metric(parts)
+    strict = [bool(measurement_request(p)) or check_request(p) for p in parts]
     terms = [set(_concepts(_words(part))) for part in parts]
     differences = [[row - other for other in terms if row - other] for row in terms]
     support = []
@@ -282,14 +290,18 @@ def _coverage(
         if origin < 0:
             continue
         for i, part in enumerate(parts):
-            span = _measurement(part, passage)
+            span = (
+                _measurement(part, passage)
+                or measurement_span(part, passage)
+                or check_span(part, passage)
+            )
             if span:
                 covered[i] = origin + span[0], origin + span[1]
         for start, end in _sentences(passage):
             sentence = passage[start:end]
             present = _concepts(_words(sentence)).keys()
             for index, part in enumerate(parts):
-                if index in covered or not (terms[index] & present):
+                if strict[index] or index in covered or not (terms[index] & present):
                     continue
                 if not all(delta & present for delta in differences[index]):
                     continue

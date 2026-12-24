@@ -50,7 +50,7 @@ class _FakeClient:
     async def post(self, _url, *, json, timeout):
         type(self).calls += 1
         type(self).last_json = json
-        assert timeout == 12.0
+        assert timeout == 15.0
         assert json["chat_template_kwargs"] == {"enable_thinking": False}
         if self.mode == "error":
             raise httpx.ConnectError("fake server")
@@ -74,6 +74,7 @@ class _FakeResponse:
 
 
 def _configure(monkeypatch, *, enabled=True):
+    monkeypatch.delenv("BHM_LLM_RERANK_TIMEOUT_S", raising=False)
     values = {
         "BHM_LLM_RERANK": "1" if enabled else "0",
         "BHM_LLM_RERANK_BASE_URL": "http://rerank.test/v1",

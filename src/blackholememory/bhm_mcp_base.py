@@ -3,22 +3,19 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Annotated
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from fastmcp import FastMCP
-from pydantic import BaseModel
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from .config import settings
 from .project_registry import canonical_project_id
 from . import memory_contracts as _memory_contracts
 from .capability import MCP_OPERATOR_HEADER_STATE
-from .ingress_admission import IngressKind
-from .ingress_admission import admit_ingress
-from .local_endpoint_policy import MAX_RESPONSE_BYTES
-from .local_endpoint_policy import validate_local_endpoint
+from .ingress_admission import IngressKind, admit_ingress
+from .local_endpoint_policy import MAX_RESPONSE_BYTES, validate_local_endpoint
+from .resource_limits import BHM_RERANKED_PATHS, BHM_SEARCH_HTTP_TIMEOUT_SECONDS
 from .resource_limits import BHM_INTERNAL_HTTP_TIMEOUT_SECONDS
 from .resource_limits import BHM_CODE_GRAPH_HTTP_TIMEOUT_SECONDS
 from .resource_limits import BHM_CODE_INDEX_HTTP_TIMEOUT_SECONDS
@@ -269,7 +266,9 @@ def _raise_for_status_with_detail(response: httpx.Response) -> None:
 
 def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
     timeout: float | None = None
-    if path == "/bhm/code-tools":
+    if path in BHM_RERANKED_PATHS:
+        timeout = float(BHM_SEARCH_HTTP_TIMEOUT_SECONDS)
+    elif path == "/bhm/code-tools":
         operation = str(body.get("operation") or "").casefold()
         if operation in {"status", "coverage", "projects"}:
             timeout = float(BHM_CODE_STATUS_HTTP_TIMEOUT_SECONDS)

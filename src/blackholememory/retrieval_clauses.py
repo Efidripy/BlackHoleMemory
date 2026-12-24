@@ -7,6 +7,8 @@ import re
 from collections import Counter
 
 from .retrieval_binding import assertion_matches
+from .retrieval_measurements import measurement_request, measurement_span
+from .retrieval_readings import check_request, check_span, inherit_metric
 from .retrieval_language import (
     _concepts,
     _words,
@@ -52,13 +54,47 @@ def _eligible(row: dict, project: str) -> bool:
     )
 
 
+def reserve_reading(query: str, rows: list[dict]) -> list[dict]:
+    """Keep an unambiguous reading visible after the checkpoint diversity cap."""
+    head = rows[:8]
+    if (
+        len(head) < 4
+        or len(query) > 512
+        or not (measurement_request(query) or check_request(query))
+    ):
+        return rows
+    if any(
+        _number(row, "llm_rerank_score") is not None or _flag(row, "reviewed_relevance")
+        for row in head
+    ):
+        return rows
+    project = _project(head[0])
+    if not project or _project(head[2]) != project:
+        return rows
+    matches = [
+        i
+        for i, row in enumerate(head)
+        if _eligible(row, project)
+        and (check_span(query, _passage(row)) or measurement_span(query, _passage(row)))
+    ]
+    if (
+        len(matches) != 1
+        or matches[0] < 3
+        or not local_evidence(query, [head[matches[0]]])
+    ):
+        return rows
+    ranked = rows.copy()
+    ranked[2], ranked[matches[0]] = ranked[matches[0]], ranked[2]
+    return ranked
+
+
 def local_evidence(query: str, rows: list[dict]) -> list[dict]:
     """Find a bounded, independently corroborated substitute for absent grades.
 
     Both semantic and lexical agreement and a matching assertion are required.
     No synthetic model score is assigned. An explicit rejection is final.
     """
-    parts = split_parts(query) or [query]
+    parts = inherit_metric(split_parts(query) or [query])
     if (
         not rows
         or len(query) > 512
@@ -84,7 +120,7 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
         score = _number(row, "raw_qdrant_score") or _number(row, "score")
         if not sr or not lr or not score or not 0.5 <= score <= 1:
             continue
-        if not (1 <= sr <= 6 and 1 <= lr <= 8 and min(sr, lr) <= 2):
+        if not (1 <= sr <= 6 and 1 <= lr <= 16):
             continue
         candidates.append((pos, row))
     if not candidates:
@@ -92,14 +128,30 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
     spans = _coverage(parts, [row for _, row in candidates])
     evidence = []
     for i, part in enumerate(parts):
+        readings = [
+            (pos, span)
+            for pos, row in candidates
+            if (
+                span := measurement_span(part, _passage(row))
+                or check_span(part, _passage(row))
+            )
+        ]
+        if len(readings) > 1:
+            return []
         for (pos, row), matches in zip(candidates, spans, strict=True):
             if i not in matches:
                 continue
             start, end = matches[i]
-            body = (row.get("content") or row.get("memory"))[start:end]
+            source = row.get("content") or row.get("memory")
+            body = source[start:end]
             shared = _terms(part) & _terms(body)
-            if len(shared) < (2 if _subjects(part) else 3) or not _terms(body) - _terms(
-                part
+            explicit = measurement_span(part, source) or check_span(part, source)
+            sr, lr = _number(row, "semantic_rank"), _number(row, "lexical_rank")
+            if explicit != (start, end) and (lr > 8 or min(sr, lr) > 2):
+                continue
+            if explicit != (start, end) and (
+                len(shared) < (2 if _subjects(part) else 3)
+                or not _terms(body) - _terms(part)
             ):
                 continue
             evidence.append(

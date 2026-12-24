@@ -4,18 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import os
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from .resource_limits import BHM_INTERNAL_HTTP_TIMEOUT_SECONDS
+from .resource_limits import BHM_SEARCH_HTTP_TIMEOUT_SECONDS
 from .retrieval_corroboration import preserve_consensus
 
 _LOGGER = logging.getLogger(__name__)
-# Leave response headroom even if an operator reduces the internal HTTP limit.
-_RERANK_CUTOFF = min(6.5, BHM_INTERNAL_HTTP_TIMEOUT_SECONDS * 0.8)
-_MODEL_BUDGET_SECONDS = 5.5
+# Retrieval and reranking share the clock. Reserve time for final filtering,
+# serialization and the return trip inside the search client's HTTP timeout.
+_RERANK_CUTOFF = BHM_SEARCH_HTTP_TIMEOUT_SECONDS - 3.0
+_MODEL_BUDGET_SECONDS = 15.0
+
+
+def model_timeout_seconds() -> float | None:
+    """Use one bounded setting for both the provider and the full scoring stage."""
+    try:
+        requested = float(os.getenv("BHM_LLM_RERANK_TIMEOUT_S", str(_MODEL_BUDGET_SECONDS)))
+    except ValueError:
+        return None
+    if not math.isfinite(requested) or requested <= 0:
+        return None
+    return min(requested, _MODEL_BUDGET_SECONDS)
 
 
 @dataclass
@@ -61,12 +75,16 @@ async def rerank_in_budget(
 ) -> list[dict]:
     """Keep the original ranking on a missed deadline, propagating external cancellation."""
     begin = time.perf_counter()
-    remaining = max(0.0, min(_MODEL_BUDGET_SECONDS, _RERANK_CUTOFF - (begin - started)))
+    model_timeout = model_timeout_seconds()
+    remaining = max(0.0, min(model_timeout or 0.0, _RERANK_CUTOFF - (begin - started)))
     run = _Run(deadline=begin + remaining)
     token = _CURRENT.set(run)
     try:
         if not hits:
             record_rerank_outcome("skipped", "empty")
+            return hits
+        if model_timeout is None:
+            record_rerank_outcome("disabled", "invalid_timeout")
             return hits
         if not remaining:
             record_rerank_outcome("skipped", "budget_exhausted")

@@ -10,11 +10,13 @@ from blackholememory import bhm_mcp, bhm_mcp_base
 from blackholememory.agents import developer_agent
 from blackholememory.agents.developer_agent import BHMRestClient, LocalLLMClient
 from blackholememory.local_endpoint_policy import MAX_RESPONSE_BYTES, LocalEndpointError
+from blackholememory.mcp_streamable_http_base import DEFAULT_DISPATCH_TIMEOUT_SECONDS
 from blackholememory.resource_limits import (
     BHM_CODE_GRAPH_HTTP_TIMEOUT_SECONDS,
     BHM_CODE_INDEX_HTTP_TIMEOUT_SECONDS,
     BHM_CODE_STATUS_HTTP_TIMEOUT_SECONDS,
     BHM_INTERNAL_HTTP_TIMEOUT_SECONDS,
+    BHM_SEARCH_HTTP_TIMEOUT_SECONDS,
     LLM_HTTP_TIMEOUT_SECONDS,
 )
 
@@ -57,6 +59,11 @@ def test_bhm_rest_client_disables_proxy_redirects_and_bounds_response(monkeypatc
     assert captured["trust_env"] is False
     assert captured["follow_redirects"] is False
     assert captured["timeout"] == 3.0
+    client = BHMRestClient("http://127.0.0.1:8000", timeout=999)
+    client.post("/bhm/search", {"query": "x"})
+    assert captured["timeout"] == BHM_SEARCH_HTTP_TIMEOUT_SECONDS
+    client.post("/bhm/memories/batch-link", {"items": []})
+    assert captured["timeout"] == BHM_INTERNAL_HTTP_TIMEOUT_SECONDS
 
     oversized = httpx.Response(200, content=b"x" * (MAX_RESPONSE_BYTES + 1))
     with pytest.raises(ValueError, match="bounded limit"):
@@ -191,6 +198,13 @@ def test_mcp_code_tools_use_operation_specific_timeouts(monkeypatch) -> None:
     monkeypatch.setattr(bhm_mcp_base, "_read_process_or_user_env_value", lambda _key: "t" * 32)
     monkeypatch.setattr(bhm_mcp.httpx, "Client", FakeClient)
 
+    assert BHM_INTERNAL_HTTP_TIMEOUT_SECONDS < BHM_SEARCH_HTTP_TIMEOUT_SECONDS < DEFAULT_DISPATCH_TIMEOUT_SECONDS
+    for path in ("/bhm/search", "/bhm/context/compile", "/bhm/retrieval/explain"):
+        bhm_mcp._post(path, {})
+        assert captured.pop() == BHM_SEARCH_HTTP_TIMEOUT_SECONDS
+    for path in ("/bhm/agent-context", "/bhm/search/advanced", "/bhm/search/by-source-ref"):
+        bhm_mcp._post(path, {})
+        assert captured.pop() == BHM_INTERNAL_HTTP_TIMEOUT_SECONDS
     bhm_mcp._post("/bhm/remember", {})
     bhm_mcp._post("/bhm/code-tools", {"operation": "status"})
     bhm_mcp._post("/bhm/code-tools", {"operation": "coverage"})

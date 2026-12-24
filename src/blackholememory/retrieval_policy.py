@@ -25,6 +25,7 @@ from .retrieval_clauses import (
     clause_candidate,
     local_evidence,
     rank_clause,
+    reserve_reading,
     supported_pair,
 )
 
@@ -258,6 +259,8 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
 def order_results(query, records, *, history=False, hydrated=False):
     if history:
         records = knowledge_first(query, records)
+    if hydrated:
+        records = reserve_reading(query, records)
     return rank_temporal(query, rank_parts(query, records), hydrated=hydrated)
 
 

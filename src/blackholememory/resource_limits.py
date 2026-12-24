@@ -1,10 +1,4 @@
-"""Deterministic inventory of bounded BHM resource contracts.
-
-This registry is intentionally an evidence surface first: it records the
-currently enforced cross-cutting limits and names the remaining boundary
-families that still require per-call-site closure. It must not be treated as a
-claim that every filesystem/process route is already centrally configured.
-"""
+"""Inventory of enforced BHM limits and boundary families still requiring per-call-site checks."""
 
 from __future__ import annotations
 
@@ -55,6 +49,10 @@ LLM_REFLECTION_TIMEOUT_SECONDS = 30
 LLM_INVENTORY_HTTP_TIMEOUT_SECONDS = 20
 LLM_SECURITY_REVIEW_TIMEOUT_SECONDS = 90
 BHM_INTERNAL_HTTP_TIMEOUT_SECONDS = 15
+BHM_SEARCH_HTTP_TIMEOUT_SECONDS = 25
+BHM_RERANKED_PATHS = frozenset({
+    "/bhm/search", "/bhm/context/compile", "/bhm/retrieval/explain", "/bhm/context/unified/compile", "/mem0/search",
+})
 BHM_CODE_INDEX_HTTP_TIMEOUT_SECONDS = 60
 BHM_CODE_GRAPH_HTTP_TIMEOUT_SECONDS = 120
 BHM_CODE_STATUS_HTTP_TIMEOUT_SECONDS = 30
@@ -73,9 +71,7 @@ def _bounded_env_seconds(name: str, default: float, *, minimum: float, maximum: 
     return min(max(value, minimum), maximum)
 
 
-# Cold local embedding can legitimately take longer while the 14B model owns
-# the GPU. Keep the normal three-second contour by default, but let the
-# authoritative semantic launcher opt into a bounded ten-second window.
+# Allow a longer cold embedding window when the local model owns the GPU.
 BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS = _bounded_env_seconds(
     "BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS",
     3.0,
@@ -154,6 +150,7 @@ RESOURCE_LIMITS: tuple[ResourceLimit, ...] = (
     ResourceLimit("llm.inventory_http_timeout", "llm", LLM_INVENTORY_HTTP_TIMEOUT_SECONDS, "seconds", "resource_limits.LLM_INVENTORY_HTTP_TIMEOUT_SECONDS"),
     ResourceLimit("llm.security_review_timeout", "llm", LLM_SECURITY_REVIEW_TIMEOUT_SECONDS, "seconds", "resource_limits.LLM_SECURITY_REVIEW_TIMEOUT_SECONDS"),
     ResourceLimit("outbound.bhm_internal_timeout", "outbound-http", BHM_INTERNAL_HTTP_TIMEOUT_SECONDS, "seconds", "resource_limits.BHM_INTERNAL_HTTP_TIMEOUT_SECONDS"),
+    ResourceLimit("outbound.bhm_search_timeout", "outbound-http", BHM_SEARCH_HTTP_TIMEOUT_SECONDS, "seconds", "resource_limits.BHM_SEARCH_HTTP_TIMEOUT_SECONDS"),
     ResourceLimit("outbound.bhm_code_index_timeout", "outbound-http", BHM_CODE_INDEX_HTTP_TIMEOUT_SECONDS, "seconds", "resource_limits.BHM_CODE_INDEX_HTTP_TIMEOUT_SECONDS"),
     ResourceLimit("outbound.bhm_code_graph_timeout", "outbound-http", BHM_CODE_GRAPH_HTTP_TIMEOUT_SECONDS, "seconds", "resource_limits.BHM_CODE_GRAPH_HTTP_TIMEOUT_SECONDS"),
     ResourceLimit("outbound.bhm_code_status_timeout", "outbound-http", BHM_CODE_STATUS_HTTP_TIMEOUT_SECONDS, "seconds", "resource_limits.BHM_CODE_STATUS_HTTP_TIMEOUT_SECONDS"),
@@ -275,6 +272,8 @@ __all__ = [
     "LLM_INVENTORY_HTTP_TIMEOUT_SECONDS",
     "LLM_SECURITY_REVIEW_TIMEOUT_SECONDS",
     "BHM_INTERNAL_HTTP_TIMEOUT_SECONDS",
+    "BHM_SEARCH_HTTP_TIMEOUT_SECONDS",
+    "BHM_RERANKED_PATHS",
     "BHM_CODE_INDEX_HTTP_TIMEOUT_SECONDS",
     "BHM_CODE_GRAPH_HTTP_TIMEOUT_SECONDS",
     "BHM_CODE_STATUS_HTTP_TIMEOUT_SECONDS",
