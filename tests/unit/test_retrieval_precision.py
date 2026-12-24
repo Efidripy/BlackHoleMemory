@@ -63,6 +63,19 @@ def test_missing_name_in_english_question_is_not_a_graded_match():
     assert not missing_subjects("restart Orion", rows)
 
 
+@pytest.mark.parametrize(
+    "nearby",
+    ["R19-Q.72", "R19-Q.72-Cobalt6", "R19-X.72-Cobalt5", "R19-Q.72 and Cobalt5"],
+)
+def test_phase_tag_must_be_contiguous_and_match_every_segment(nearby):
+    key = "R19-Q.72-Cobalt5"
+    assert references(key) == (key.lower(),)
+    assert not missing_identifiers(key, [row(key + ".")])
+    assert missing_identifiers(key, [row(nearby, llm_rerank_score=10)])
+    direct = row("R19-Q.72 completed.")
+    assert reserve_references("R19-Q.72", "demo", [], [row(key), direct]) == [direct]
+
+
 @pytest.mark.parametrize("field", ["title", "task_id", "conversation_notes: task_id"])
 def test_task_slug_is_only_a_reference_in_structured_fields(field):
     preamble = "demo hybrid session record:\n"
