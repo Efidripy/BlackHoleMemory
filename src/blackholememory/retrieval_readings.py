@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from .retrieval_counters import counter_request, counter_span
+from .retrieval_measurements import measurement_request, measurement_span
 from .retrieval_supporting import _APPENDIX, _WORD, _anchors
 
 _DONE = re.compile(r"(?im)^(?:done|сделано):[ \t]*(.{1,1400})$")
@@ -51,6 +53,8 @@ def check_request(part: str) -> bool:
     return bool(
         _GRAPH_QUERY.fullmatch(query)
         or (_TEST_QUERY.match(query) and _ISSUE.search(query))
+        or counter_request(part)
+        or measurement_request(part)
     )
 
 
@@ -69,6 +73,9 @@ def check_span(part: str, content: str) -> tuple[int, int] | None:
     """Only a unique measurement in the same completed work record qualifies."""
     if len(content) > 12288 or len(part) > 512:
         return None
+    direct = measurement_span(part, content) or counter_span(part, content)
+    if direct:
+        return direct
     query = part.strip().removesuffix("?")
     graph = _GRAPH_QUERY.fullmatch(query)
     if not graph and not _TEST_QUERY.match(query):

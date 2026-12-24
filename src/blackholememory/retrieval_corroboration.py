@@ -6,6 +6,7 @@ import re
 from typing import Any, Mapping
 
 from .retrieval_evidence import strip_questions
+from .retrieval_references import references
 from .retrieval_language import (
     compare_language,
     is_language_term,
@@ -34,6 +35,11 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     """Check all literal names, including two-part PascalCase product names."""
     if len(query) > 512:
         return False
+    requested = set(references(query))
+    if requested and not requested.issubset(
+        name for hit in memories for name in references(_text(hit))
+    ):
+        return True
     dotted = {name.casefold() for name in _DOTTED.findall(query)}
     if dotted and not dotted.issubset(
         name.casefold() for hit in memories for name in _DOTTED.findall(_text(hit))

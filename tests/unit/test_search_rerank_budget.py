@@ -220,6 +220,7 @@ def test_error_cannot_look_successful_or_leak_data(
         (503, "private upstream failure", "fixture", "stop", "http_error"),
         (200, "private malformed output", "fixture", "stop", "invalid_response"),
         (200, '{"direct_answers": [', "fixture", "length", "truncated_response"),
+        (200, '{"direct_answers": [2]}', "fixture", "length", "truncated_response"),
         (200, '{"direct_answers": [2]}', "private model", "stop", "model_mismatch"),
         (200, '{"irrelevant": [1, 2]}', "fixture", "stop", "ranked"),
     ],
@@ -227,7 +228,10 @@ def test_error_cannot_look_successful_or_leak_data(
 def test_provider_response_outcome_is_bounded(
     model, monkeypatch, caplog, status, content, returned_model, finish_reason, reason
 ):
+    token_limits = []
+
     async def post(self, url, **kwargs):
+        token_limits.append(kwargs["json"]["max_tokens"])
         return httpx.Response(
             status,
             request=httpx.Request("POST", url),
@@ -244,6 +248,7 @@ def test_provider_response_outcome_is_bounded(
     monkeypatch.setattr(llm, "record_call", lambda task, ok, _: calls.append((task, ok)))
     trace = {}
     result = asyncio.run(_run(llm.rerank_hits, trace))
+    assert token_limits == [768]
     assert trace["reason"] == reason
     completed = reason == "ranked"
     assert trace["status"] == ("completed" if completed else "failed")

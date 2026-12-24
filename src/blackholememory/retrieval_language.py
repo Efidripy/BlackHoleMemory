@@ -29,7 +29,7 @@ _FAMILIES = (
     (
         "restore restores restoring restored recovery recover recovered",
         "восстановление",
-        "восстановить восстанавливать восстановили восстановлен восстановлена восстановлены",
+        "восстановить восстанавливать восстановили восстановлен восстановлена восстановлены восстановилось восстановились",
     ),
     (
         "restart restarting restarted restarts",
@@ -186,7 +186,7 @@ _FAMILIES = (
     ("ecosystem ecosystems", "экосистема", ""),
     ("limit limits maximum", "лимит предел ограничение", "ограничен максимум"),
     ("default defaults", "умолчание", "умолчанию"),
-    ("save saved saving", "сохранение", "записать сохранять сохраняется сохранить"),
+    ("save saved saving", "сохранение", "сохранять сохраняется сохранить"),
     ("hardlink hardlinks hardlinked", "", "хардлинк хардлинки"),
     ("symlink symlinks", "", "симлинк симлинки"),
     (
@@ -322,6 +322,17 @@ _FAMILIES = (
     ("compatibility compatible", "совместимость", "совместим совместима совместимы"),
     ("authoritative", "", "авторитетный авторитетное авторитетная источник-истины"),
     ("dry-run", "", "пробный-прогон"),
+    ("parser parsers", "парсер", ""),
+    ("validator validators", "валидатор", ""),
+    ("bridge bridges", "мост", ""),
+    ("marker markers", "маркер", ""),
+    ("reset resets", "сброс", "сбросили"),
+    ("redirect redirects redirection", "перенаправление", ""),
+    ("registry registries", "реестр", ""),
+    ("cleanup", "очистка", "очистили"),
+    ("warmup", "прогрев", ""),
+    ("atomic atomically", "", "атомарно атомарный атомарное атомарные атомарной атомарную"),
+    ("write writes writing written wrote", "", "записать записывать записали записывает записывают"),
     ("previously formerly", "", "ранее раньше прежде"),
     ("currently now", "", "сейчас теперь"),
 )

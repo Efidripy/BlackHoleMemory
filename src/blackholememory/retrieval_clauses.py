@@ -7,8 +7,8 @@ import re
 from collections import Counter
 
 from .retrieval_binding import assertion_matches
-from .retrieval_measurements import measurement_request, measurement_span
 from .retrieval_readings import check_request, check_span, inherit_metric
+from .retrieval_references import references
 from .retrieval_language import (
     _concepts,
     _words,
@@ -57,14 +57,10 @@ def _eligible(row: dict, project: str) -> bool:
 def reserve_reading(query: str, rows: list[dict]) -> list[dict]:
     """Keep an unambiguous reading visible after the checkpoint diversity cap."""
     head = rows[:8]
-    if (
-        len(head) < 4
-        or len(query) > 512
-        or not (measurement_request(query) or check_request(query))
-    ):
+    if len(head) < 4 or len(query) > 512 or not check_request(query):
         return rows
     if any(
-        _number(row, "llm_rerank_score") is not None or _flag(row, "reviewed_relevance")
+        _flag(row, "reviewed_relevance") or _flag(row, "no_direct_answer")
         for row in head
     ):
         return rows
@@ -74,14 +70,17 @@ def reserve_reading(query: str, rows: list[dict]) -> list[dict]:
     matches = [
         i
         for i, row in enumerate(head)
-        if _eligible(row, project)
-        and (check_span(query, _passage(row)) or measurement_span(query, _passage(row)))
+        if _eligible(row, project) and check_span(query, _passage(row))
     ]
-    if (
-        len(matches) != 1
-        or matches[0] < 3
-        or not local_evidence(query, [head[matches[0]]])
-    ):
+    if len(matches) != 1 or matches[0] < 3:
+        return rows
+    candidate = head[matches[0]]
+    if any(_number(row, "llm_rerank_score") is not None for row in head):
+        if (_number(candidate, "llm_rerank_score") or 0) < 5 or (
+            _number(head[2], "llm_rerank_score") or 0
+        ) >= 5:
+            return rows
+    elif not local_evidence(query, [candidate]):
         return rows
     ranked = rows.copy()
     ranked[2], ranked[matches[0]] = ranked[matches[0]], ranked[2]
@@ -91,7 +90,8 @@ def reserve_reading(query: str, rows: list[dict]) -> list[dict]:
 def local_evidence(query: str, rows: list[dict]) -> list[dict]:
     """Find a bounded, independently corroborated substitute for absent grades.
 
-    Both semantic and lexical agreement and a matching assertion are required.
+    Require agreement between both ranks or a literal work reference, plus
+    a matching assertion in the underlying source.
     No synthetic model score is assigned. An explicit rejection is final.
     """
     parts = inherit_metric(split_parts(query) or [query])
@@ -118,6 +118,15 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
         sr = _number(row, "semantic_rank")
         lr = _number(row, "lexical_rank")
         score = _number(row, "raw_qdrant_score") or _number(row, "score")
+        if (row.get("metadata") or {}).get(
+            "retrieval_route"
+        ) == "title_reference" and any(
+            set(references(part)) & set(references(_passage(row))) for part in parts
+        ):
+            # A literal reference can corroborate an assertion independently
+            # of channel ranks. Only consider its own clause below.
+            candidates.append((pos, row))
+            continue
         if not sr or not lr or not score or not 0.5 <= score <= 1:
             continue
         if not (1 <= sr <= 6 and 1 <= lr <= 16):
@@ -131,10 +140,7 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
         readings = [
             (pos, span)
             for pos, row in candidates
-            if (
-                span := measurement_span(part, _passage(row))
-                or check_span(part, _passage(row))
-            )
+            if (span := check_span(part, _passage(row)))
         ]
         if len(readings) > 1:
             return []
@@ -145,9 +151,29 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
             source = row.get("content") or row.get("memory")
             body = source[start:end]
             shared = _terms(part) & _terms(body)
-            explicit = measurement_span(part, source) or check_span(part, source)
+            explicit = check_span(part, source)
             sr, lr = _number(row, "semantic_rank"), _number(row, "lexical_rank")
-            if explicit != (start, end) and (lr > 8 or min(sr, lr) > 2):
+            score = _number(row, "raw_qdrant_score") or _number(row, "score")
+            ranked = bool(
+                sr
+                and lr
+                and score
+                and 1 <= sr <= 6
+                and 1 <= lr <= 16
+                and 0.5 <= score <= 1
+            )
+            ids = set(references(part))
+            bound = bool(
+                ids
+                and set(references(body)) == ids
+                and len(shared - ids) >= 2
+                and (row.get("metadata") or {}).get("retrieval_route")
+                == "title_reference"
+            )
+            if explicit == (start, end):
+                if not ranked and not ids:
+                    continue
+            elif not bound and (not ranked or lr > 8 or min(sr, lr) > 2):
                 continue
             if explicit != (start, end) and (
                 len(shared) < (2 if _subjects(part) else 3)

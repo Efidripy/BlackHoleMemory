@@ -453,7 +453,7 @@ def test_listwise3_prompt_formatting_and_whitespace_collapse(monkeypatch):
 
     _FakeClient.response_content = '{"analysis": "ok", "direct_answers": [1], "useful_context": [], "irrelevant": []}'
     asyncio.run(llm_rerank.rerank_hits("my query", hits))
-    assert _FakeClient.last_json["max_tokens"] == 300
+    assert _FakeClient.last_json["max_tokens"] == 768
     assert _FakeClient.last_json["temperature"] == 0
     assert _FakeClient.last_json["chat_template_kwargs"] == {"enable_thinking": False}
     user_content = _FakeClient.last_json["messages"][1]["content"]

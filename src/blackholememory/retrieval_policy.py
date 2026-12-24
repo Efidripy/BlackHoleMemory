@@ -9,8 +9,12 @@ import time
 from typing import Any
 
 from .retrieval_scope import resolve_history_scope
+from .retrieval_references import references
+from .retrieval_counters import counter_request
+from .retrieval_readings import check_span
 from .retrieval_time import assess_time, rank_temporal
 from .retrieval_parts import (
+    _project,
     assess_parts,
     rank_parts,
     split_parts,
@@ -20,8 +24,9 @@ from .retrieval_parts import (
 from .retrieval_evidence import strip_questions
 from .retrieval_language import _concepts, _words
 from .retrieval_history_noise import knowledge_first
-from .retrieval_supporting import supporting_answer
+from .retrieval_supporting import _valid_grade, supporting_answer
 from .retrieval_clauses import (
+    _eligible,
     clause_candidate,
     local_evidence,
     rank_clause,
@@ -57,6 +62,7 @@ _ACTION = re.compile(
     r"проверили|обнаружили|подтвердили|включили|отключили|запретили|разрешили|зафиксировали|"
     r"предложили|отложили|закрыли|признали|нашли|удалили|выявили|настроили|провели|"
     r"установили|получили|выяснилось|привело|помогло|потребовалось|"
+    r"называл\w*|назвали|стали|ограничили|насчитали|разрешалось|закрепили|вернулись|охватил[аио]?|"
     r"was|were|did|decided|replaced|changed|switched|added|fixed|migrated|introduced)\b"
 )
 _PRESENT = re.compile(
@@ -114,6 +120,16 @@ def historical_question(query: str) -> bool:
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
     parts = split_parts(query)
+    if (
+        references(text)
+        and not _PRESENT.search(text)
+        and all(
+            _ACTION.search(part) or _PAST_VERB.search(part)
+            for part in (parts or [text])
+        )
+        and _EVENT.search(text)
+    ):
+        return True
     if parts and not anchored:
         # A past event may itself be described by a subordinate clause.
         # Each side must have its own past action, never just a current request.
@@ -200,6 +216,34 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
     result = assess_parts(request.query, memories, base)
     signals = result.get("signals") or {}
     parts = signals.get("parts") or {}
+    if not parts and counter_request(request.query):
+        # Lexical overlap and a high model grade cannot establish a count.
+        # Require one eligible, unambiguous reading on the returned page.
+        matches = [
+            (i, span)
+            for i, row in enumerate(memories[:5], 1)
+            if _project(row) == _project(memories[0])
+            and _valid_grade(row)
+            and _passage(row)
+            and (
+                span := check_span(
+                    request.query, row.get("content") or row.get("memory") or ""
+                )
+            )
+        ]
+        if len(matches) != 1:
+            if base.get("status") != "none":
+                result.update(status="none", reason="unverified_counter")
+            return result
+        pos, (start, end) = matches[0]
+        if base.get("status") != "none":
+            result["signals"] = {
+                **signals,
+                "local_evidence": [
+                    {"part": 1, "position": pos, "start": start, "end": end}
+                ],
+            }
+            return result
     if (
         base.get("status") == "none"
         and base.get("reason") == "low_query_coverage"
@@ -375,6 +419,77 @@ async def lookup_parts(
     return {part: rows for part, (rows, _) in zip(missing, batches, strict=True)}
 
 
+def _unscored(hit):
+    """Keep the scoped record but never import the shorter query's scores."""
+    clean = {**hit, "metadata": dict(hit.get("metadata") or {})}
+    for layer in (clean, clean["metadata"]):
+        for field in (
+            "semantic_rank",
+            "lexical_rank",
+            "semantic_score",
+            "raw_qdrant_score",
+            "llm_rerank_score",
+            "fusion_channels",
+            "rrf_score",
+            "fusion_score",
+            "time_evidence",
+            "reviewed_relevance",
+        ):
+            layer.pop(field, None)
+    clean["score"] = 0.0
+    return clean
+
+
+def review_pool(query, project, hits, batches):
+    """Offer up to two corroborated results per clause to full-question review."""
+    if (
+        not hits
+        or not project
+        or (hits[0].get("metadata") or {}).get("reviewed_relevance")
+    ):
+        return hits
+
+    def key(row):
+        return (row.get("metadata") or {}).get("source_id") or row.get("id")
+
+    positions = {key(row): i for i, row in enumerate(hits)}
+    chosen = {}
+    for part in [p for p in split_parts(query) if p in batches][:2]:
+        count = 0
+        for index, row in enumerate(batches.get(part, [])[:3]):
+            identity = key(row)
+            if (
+                not identity
+                or identity in chosen
+                or not clause_candidate(part, row, index, project)
+            ):
+                continue
+            pos = positions.get(identity)
+            if pos is not None:
+                original = hits[pos]
+                if not _eligible(original, project) or (
+                    original.get("metadata") or {}
+                ).get("reviewed_relevance"):
+                    continue
+                if pos >= 3:
+                    chosen[identity] = original
+            else:
+                chosen[identity] = _unscored(row)
+            count += 1
+            if count >= 2:
+                break
+    if not chosen:
+        return hits
+    pool = list(chosen.values()) + [
+        row for row in hits[3:] if _project(row) == project and key(row) not in chosen
+    ]
+    order = iter(pool)
+    ranked = hits[:3] + [
+        next(order) if _project(row) == project else row for row in hits[3:]
+    ]
+    return ranked + list(order)
+
+
 def merge_parts(query, project, hits, batches):
     """Use only the clauses still missing after full-query scoring."""
     ordered = rank_parts(query, hits)
@@ -427,23 +542,7 @@ def merge_parts(query, project, hits, batches):
                 continue
             seen.add(key)
             # Reuse the authoritative copy returned by the normal scoped search.
-            clean = dict(hit)
-            clean["metadata"] = dict(meta)
-            for layer in (clean, clean["metadata"]):
-                for field in (
-                    "semantic_rank",
-                    "lexical_rank",
-                    "semantic_score",
-                    "raw_qdrant_score",
-                    "llm_rerank_score",
-                    "fusion_channels",
-                    "rrf_score",
-                    "fusion_score",
-                    "time_evidence",
-                    "reviewed_relevance",
-                ):
-                    layer.pop(field, None)
-            clean["score"] = 0.0
+            clean = _unscored(hit)
             extra.append(clean)
             existing[key] = clean
         if candidate is not None:

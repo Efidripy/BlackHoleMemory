@@ -25,7 +25,8 @@ from .retrieval_corroboration import missing_identifiers, protect_joint_leader
 from .retrieval_parts import split_parts
 from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
-from .retrieval_policy import lookup_parts, merge_parts, order_results
+from .retrieval_policy import lookup_parts, merge_parts, order_results, review_pool
+from .retrieval_references import references, reserve_references, title_candidates
 from .retrieval_trace import rank_receipt, source_positions
 from .retrieval_recall import candidate_limit, reserve_paraphrases, shortlist
 from .retrieval_contours import _TimedRetrievalContour, _federated_contour_trace
@@ -794,26 +795,14 @@ async def federated_search(
     if query.strip() and exact_identifier_enabled() and exact_identifier_tokens(query, query=True):
         exact_task = asyncio.create_task(
             _run_timed_retrieval_contour(
-                "exact_identifier",
-                _build_exact_identifier_hits,
-                query=query,
-                project_name=project_name,
-                candidate_count=candidate_count,
-                memory_type=memory_type,
-                memory_class=memory_class,
-                event_role=event_role,
-                domain=domain,
-                semantic_type=semantic_type,
-                priority=priority,
-                as_of=as_of,
-                valid_from=valid_from,
-                valid_to=valid_to,
-                include_temporal_unknown=include_temporal_unknown,
-                include_archived=include_archived,
-                include_logs=include_logs,
-                include_historical=include_historical,
+                "exact_identifier", _build_exact_identifier_hits, query=query, project_name=project_name,
+                candidate_count=candidate_count, memory_type=memory_type, memory_class=memory_class,
+                event_role=event_role, domain=domain, semantic_type=semantic_type, priority=priority,
+                as_of=as_of, valid_from=valid_from, valid_to=valid_to,
+                include_temporal_unknown=include_temporal_unknown, include_archived=include_archived,
+                include_logs=include_logs, include_historical=include_historical,
             )
-    )
+        )
 
     from .alias_index import alias_retrieval_enabled, alias_tokens
     from .paid_llm import paid_ready
@@ -939,11 +928,17 @@ async def federated_search(
 
     # Deduplication compares content. A revoked, stale point must not displace
     # a different live ID whose projected text happened to be identical.
-    hydrated = await hydrate(candidates)
+    wanted = references(query) if include_rerank and not temporal_filter_requested and len(query) <= 512 else ()
+    suggestions = []
+    if 1 <= len(wanted) <= 4:
+        suggestions = await rt._run_bounded_read(
+            "bhm.search.titles", title_candidates, rt._memory_service(), project_name, wanted, source_positions(candidates),
+        )
+    hydrated = await hydrate(candidates + suggestions)
     filtered = app_core_hit.merge_and_sort_hits(hydrated, [], by_source=True)
     eligible = source_positions(filtered)
     if local_limit > candidate_count and len(local_hits) > candidate_count:
-        retained = set(source_positions([*local_hits[:candidate_count], *exact_hits, *alias_hits, *global_hits]))
+        retained = set(source_positions([*local_hits[:candidate_count], *exact_hits, *alias_hits, *global_hits, *suggestions]))
         filtered = shortlist(query, project_name, filtered, retained)
     selected = source_positions(filtered)
     if include_graph_expansion and filtered:
@@ -969,31 +964,36 @@ async def federated_search(
         hit.pop("_review_record", None)
         metadata = hit["metadata"]
         titles[metadata["source_id"]] = metadata.pop("raw_title", None)
-    ranked_hits = protect_joint_leader(length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered)))
+    added_ids = source_positions(suggestions)
+    additions = [h for h in filtered if h["metadata"]["source_id"] in added_ids]
+    original = [h for h in filtered if h["metadata"]["source_id"] not in added_ids]
+    ranked_hits = protect_joint_leader(length_normalized(app_core_hit._rank_hybrid_vector_hits(query, original)))
     stages = {"hybrid": source_positions(ranked_hits), "eligible": eligible, "selected": selected}
     if include_rerank and not temporal_filter_requested:
         ranked_hits = reserve_candidates(query, project_name, ranked_hits)
         ranked_hits = reserve_paraphrases(query, project_name, ranked_hits)
-    stages["model_input"] = source_positions(ranked_hits)
+        if wanted and not lesson:
+            ranked_hits = reserve_references(query, project_name, ranked_hits, additions)
+        elif lesson:
+            ranked_hits.extend(h for h in additions if h["metadata"]["source_id"] == lesson["id"])
     rerank_trace = {}
     clause_trace = []
     batches = {}
+    if include_rerank and not temporal_filter_requested and not absent:
+        batches = await lookup_parts(
+            query, project_name, ranked_hits, filters, federated_search, started, diagnostics=clause_trace,
+        )
+        if batches and not lesson:
+            ranked_hits = review_pool(query, project_name, ranked_hits, batches)
+    stages["model_input"] = source_positions(ranked_hits)
     if absent:
         rerank_trace.update(enabled=True, status="skipped", reason="missing_identifier",
                             cached=False, duration_ms=0.0, deadline_ms=0.0)
     elif include_rerank:
-        # The scorer copies its input. Clause lookups read the original page
-        # and share the caller's lifetime, without recursively scoring results.
-        scoring = rerank_in_budget(
+        # A single scoring call reviews complementary sources together.
+        ranked_hits = await rerank_in_budget(
             llm_rerank.rerank_hits, query, ranked_hits, started, diagnostics=rerank_trace,
         )
-        if temporal_filter_requested:
-            ranked_hits = await scoring
-        else:
-            ranked_hits, batches = await asyncio.gather(
-                scoring,
-                lookup_parts(query, project_name, ranked_hits, filters, federated_search, started, diagnostics=clause_trace),
-            )
     stages["reranked"] = source_positions(ranked_hits)
     ranked_hits = retrieval_lessons.promote(ranked_hits, project_name, lesson)
     reviewed = prioritize_revision(query, demote_near_duplicates(ranked_hits))

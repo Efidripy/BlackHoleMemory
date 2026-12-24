@@ -17,6 +17,7 @@ import httpx
 from .rerank_parsing import _parse_listwise, _parse_listwise3
 from .rerank_passages import focused_passage
 from .retrieval_evidence import _tokens
+from .retrieval_references import references
 from .rerank_cache import Grades, ScoreCache, score_key
 from .retrieval_budget import model_timeout_seconds, record_rerank_outcome
 from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, record_call, rerank_uses_paid
@@ -25,7 +26,7 @@ from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, 
 _CONTENT_LIMIT = 600
 _MAX_TOKENS = 25
 _LISTWISE_MAX_TOKENS = 120
-_LISTWISE3_MAX_TOKENS = 300
+_LISTWISE3_MAX_TOKENS = 768
 _LISTWISE_PROMPT_LIMIT = 12000
 _LISTWISE3_BLOCK_BUDGET = 11_000
 _LISTWISE3_PASSAGE_LIMIT = 420
@@ -292,6 +293,7 @@ def _listwise_candidate_text(selected: Sequence[Mapping[str, Any]]) -> list[str]
 
 def _listwise3_candidate_text(selected: Sequence[Mapping[str, Any]], query: str = "") -> list[str]:
     terms = _tokens(query[:512])
+    requested = set(references(query[:512]))
     blocks = []
     # The supported shortlist has at most 30 candidates. Include markup,
     # separators and title in each candidate's allowance.
@@ -299,8 +301,12 @@ def _listwise3_candidate_text(selected: Sequence[Mapping[str, Any]], query: str 
     closing = "</candidate>"
     for index, hit in enumerate(selected, 1):
         opening = f'<candidate id="{index}" title="{_hit_title(hit)[:160]}">'
-        limit = min(_LISTWISE3_PASSAGE_LIMIT, allowance - len(opening) - len(closing) - 1)
-        blocks.append(opening + focused_passage(_hit_content(hit), terms, limit) + closing)
+        content = _hit_content(hit)
+        # A labelled check may follow the work description and next steps.
+        # Keep the identifier and the reading together within the shared cap.
+        bound = 820 if requested.intersection(references(content[:300])) else _LISTWISE3_PASSAGE_LIMIT
+        limit = min(bound, allowance - len(opening) - len(closing) - 1)
+        blocks.append(opening + focused_passage(content, terms, limit) + closing)
     return blocks
 
 

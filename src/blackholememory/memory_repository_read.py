@@ -18,10 +18,11 @@ from .exact_identifier_retrieval import (
 )
 from .memory_repository_base import MemoryRepositoryIntegrityError, _bounded_page, _json_loads
 from .retrieval_authority import open_conflicts
+from .retrieval_references import ReferenceReader
 from .temporal_contract import normalize_temporal_timestamp
 
 
-class MemoryRepositoryReadMixin:
+class MemoryRepositoryReadMixin(ReferenceReader):
     """Read queries and row deserializers mixed into SQLiteMemoryRepository."""
 
     def open_search_conflicts(self, project: str, memory_ids: list[str]) -> set[str]:
