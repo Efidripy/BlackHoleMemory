@@ -174,3 +174,24 @@ def test_dated_decision_requires_named_subject_assertion_and_unique_day():
         assert supporting_answer(query, [{**row, "content": body}], BASE) is BASE
     row["metadata"]["no_direct_answer"] = True
     assert supporting_answer(query, [row], BASE) is BASE
+
+
+def test_second_dated_source_uses_its_own_date_and_must_pass_both_channels():
+    query = "Какую настройку Orion выбрали 15 ноября после неудачи запуска?"
+    lead = source("Another service was restarted.", lexical_rank=14)
+    lead["title"] = "2024-11-18 status"
+    second = source(
+        "Done: Orion startup failure resolved by enabling the compatibility adapter."
+    )
+    second["title"] = "2024-11-15 report"
+    result = supporting_answer(query, [lead, second], BASE)
+    assert result["signals"]["supporting_candidate_rank"] == 2
+    assert result["status"] == "weak"
+    assert (
+        supporting_answer(query.replace("15 ноября", "18 ноября"), [lead, second], BASE)
+        is BASE
+    )
+    second["metadata"]["llm_rerank_score"] = 4.6
+    assert supporting_answer(query, [lead, second], BASE) is BASE
+    second["metadata"].update(llm_rerank_score=9, lexical_rank=15)
+    assert supporting_answer(query, [lead, second], BASE) is BASE

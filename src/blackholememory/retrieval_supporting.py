@@ -180,12 +180,13 @@ def _translated_match(query: str, body: str) -> bool:
     return False
 
 
-def _dated_assertion(query: str, memories: list[dict], body: str) -> bool:
+def _dated_assertion(query: str, memories: list[dict], body: str, index: int) -> bool:
     from .retrieval_time import dated_subject
 
     titles = [
         str(_value(row, "raw_title") or row.get("title") or "") for row in memories
     ]
+    titles[0], titles[index] = titles[index], titles[0]
     subject = dated_subject(query, titles)
     if not subject:
         return False
@@ -272,18 +273,17 @@ def supporting_answer(query: str, memories: list[dict], base: dict) -> dict:
             str(row.get("content") or row.get("memory") or "")[:16001]
         )
         if (
-            index == 0
-            and lexical <= 3
+            lexical <= 3
             and score >= 0.55
             and not signals.get("time_intent")
             and any(c.isdigit() for c in query)
-            and _dated_assertion(query, memories, body)
+            and _dated_assertion(query, memories, body, index)
         ):
             return {
                 **base,
                 "status": "weak",
                 "reason": "supporting_dated_assertion",
-                "signals": {**signals, "supporting_candidate_rank": 1},
+                "signals": {**signals, "supporting_candidate_rank": index + 1},
             }
         if (
             index == 0
