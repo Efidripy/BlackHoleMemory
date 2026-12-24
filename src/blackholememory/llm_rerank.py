@@ -27,6 +27,19 @@ _LISTWISE3_MAX_TOKENS = 300
 _LISTWISE_PROMPT_LIMIT = 12000
 _CACHE = ScoreCache()
 
+
+class _InvalidResponse(ValueError):
+    pass
+
+
+class _TruncatedResponse(_InvalidResponse):
+    pass
+
+
+class _ModelMismatch(_InvalidResponse):
+    pass
+
+
 _SYSTEM_PROMPT = (
     "Ты — эксперт по оценке релевантности документов поисковому запросу. "
     "Оцени, насколько документ релевантен вопросу, по шкале от 0 до 10 "
@@ -217,6 +230,8 @@ def _response_text(payload: Mapping[str, Any]) -> str:
     first = choices[0]
     if not isinstance(first, Mapping):
         raise ValueError("invalid completion choice")
+    if first.get("finish_reason") == "length":
+        raise _TruncatedResponse("completion reached the token limit")
     message = first.get("message")
     if not isinstance(message, Mapping):
         raise ValueError("missing completion message")
@@ -375,18 +390,25 @@ async def _recorded_post(
     endpoint: str,
     payload: dict[str, Any],
     timeout_s: float,
-    parser: Callable[[httpx.Response], Any],
+    parser: Callable[[str], Any],
 ) -> Any:
     paid = rerank_uses_paid()
     started = time.perf_counter()
     try:
         response = await client.post(endpoint, json=payload, timeout=timeout_s)
         response.raise_for_status()
-        if paid:
+        try:
             response_payload = response.json()
-            if isinstance(response_payload.get("model"), str) and response_payload["model"] != payload.get("model"):
-                raise ValueError("paid ECPA returned an unexpected model")
-        result = parser(response)
+            if not isinstance(response_payload, Mapping):
+                raise _InvalidResponse("invalid completion envelope")
+            returned_model = response_payload.get("model")
+            if paid and isinstance(returned_model, str) and returned_model != payload.get("model"):
+                raise _ModelMismatch("paid ECPA returned an unexpected model")
+            result = parser(_response_text(response_payload))
+        except _InvalidResponse:
+            raise
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            raise _InvalidResponse("invalid completion response") from None
     except (asyncio.CancelledError, Exception):
         if paid:
             record_call("rerank", False, (time.perf_counter() - started) * 1000.0)
@@ -425,7 +447,7 @@ async def _request_listwise(
             **local_chat_kwargs(),
         },
         timeout_s,
-        lambda response: _parse_listwise(_response_text(response.json()), len(selected)),
+        lambda text: _parse_listwise(text, len(selected)),
     )
     return response
 
@@ -454,7 +476,7 @@ async def _request_listwise3(
             **local_chat_kwargs(),
         },
         timeout_s,
-        lambda response: _parse_listwise3(_response_text(response.json()), len(selected)),
+        lambda text: _parse_listwise3(text, len(selected)),
     )
     return response
 
@@ -511,7 +533,7 @@ async def _request_score(
             **local_chat_kwargs(),
         },
         timeout_s,
-        lambda response: _parse_score(_response_text(response.json())),
+        _parse_score,
     )
     return response
 
@@ -519,6 +541,16 @@ async def _request_score(
 def _record_failure(exc: BaseException) -> None:
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         record_rerank_outcome("timed_out", "provider_timeout")
+    elif isinstance(exc, _TruncatedResponse):
+        record_rerank_outcome("failed", "truncated_response")
+    elif isinstance(exc, _ModelMismatch):
+        record_rerank_outcome("failed", "model_mismatch")
+    elif isinstance(exc, _InvalidResponse):
+        record_rerank_outcome("failed", "invalid_response")
+    elif isinstance(exc, httpx.HTTPStatusError):
+        record_rerank_outcome("failed", "http_error")
+    elif isinstance(exc, httpx.RequestError):
+        record_rerank_outcome("failed", "transport_error")
     else:
         record_rerank_outcome("failed", "provider_error")
 

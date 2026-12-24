@@ -21,9 +21,10 @@ from .retrieval_evidence import strip_questions
 from .retrieval_language import _concepts, _words
 from .retrieval_history_noise import knowledge_first
 from .retrieval_supporting import supporting_answer
+from .retrieval_clauses import clause_candidate, rank_clause, supported_pair
 
 _LOG = logging.getLogger(__name__)
-_CLAUSE_BUDGET = 1.8
+_CLAUSE_BUDGET = 2.8
 
 
 _PAST = re.compile(
@@ -158,6 +159,17 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
     signals = result.get("signals") or {}
     parts = signals.get("parts") or {}
     if (
+        parts
+        and base.get("status") == "none"
+        and base.get("reason") == "low_query_coverage"
+        and signals.get("time_intent") in (None, "current")
+        and not getattr(request, "projects", None)
+        and not signals.get("possible_conflict")
+        and not signals.get("open_temporal_conflict")
+        and supported_pair(request.query, memories[:3])
+    ):
+        result.update(status="weak", reason="corroborated_clauses")
+    if (
         result.get("reason") == "low_query_coverage"
         and result.get("status") == "none"
         and signals.get("time_intent") == "comparison"
@@ -231,7 +243,7 @@ async def complement(query, project, hits, filters, search, started):
     return merge_parts(query, project, hits, batches)
 
 
-async def lookup_parts(query, project, hits, filters, search, started):
+async def lookup_parts(query, project, hits, filters, search, started, *, diagnostics=None):
     """Look up at most two missing clauses, never widening a caller filter.
 
     The sub-searches are local to the same project and skip optional reranking
@@ -239,7 +251,7 @@ async def lookup_parts(query, project, hits, filters, search, started):
     leading page. Their scores belong to a different query, so are discarded.
     """
     parts = split_parts(query)
-    if not parts or not hits:
+    if not parts:
         return {}
     coverage = assess_parts(query, rank_parts(query, hits)[:3], {})["signals"]["parts"]
     missing = [
@@ -249,6 +261,8 @@ async def lookup_parts(query, project, hits, filters, search, started):
     ][:2]
     budget = min(_CLAUSE_BUDGET, 6.5 - (time.perf_counter() - started))
     if not missing or budget <= 0:
+        if diagnostics is not None:
+            diagnostics.extend({"part": parts.index(part) + 1, "status": "skipped"} for part in missing)
         return {}
 
     async def lookup(part):
@@ -256,7 +270,7 @@ async def lookup_parts(query, project, hits, filters, search, started):
             result = await search(
                 part,
                 project,
-                limit=4,
+                limit=8,
                 offset=0,
                 **filters,
                 include_graph_expansion=False,
@@ -264,27 +278,34 @@ async def lookup_parts(query, project, hits, filters, search, started):
                 include_rerank=False,
             )
             rows, _ = result
-            return rows
+            return rank_clause(part, project, rows), "completed"
+        except TimeoutError:
+            return [], "timed_out"
         except Exception as exc:
             _LOG.warning("Optional clause search failed (%s)", type(exc).__name__)
-            return []
+            return [], "failed"
 
     async def bounded(part):
         try:
             async with asyncio.timeout(budget):
                 return await lookup(part)
         except TimeoutError:
-            return []
+            return [], "timed_out"
 
     # A slow second clause must not erase the first completed batch.
     batches = await asyncio.gather(*(bounded(part) for part in missing))
-    return {part: rows for part, rows in zip(missing, batches, strict=True) if rows}
+    if diagnostics is not None:
+        diagnostics.extend(
+            {"part": parts.index(part) + 1, "status": status, "count": len(rows)}
+            for part, (rows, status) in zip(missing, batches, strict=True)
+        )
+    return {part: rows for part, (rows, _) in zip(missing, batches, strict=True)}
 
 
 def merge_parts(query, project, hits, batches):
     """Use only the clauses still missing after full-query scoring."""
     ordered = rank_parts(query, hits)
-    if not batches or not ordered:
+    if not batches:
         return ordered
     parts = split_parts(query)
     coverage = assess_parts(query, ordered[:3], {})["signals"]["parts"]
@@ -306,12 +327,17 @@ def merge_parts(query, project, hits, batches):
     for part in missing:
         batch = batches[part]
         candidate = None
-        for hit in batch[:4]:
+        for index, hit in enumerate(batch[:4]):
             meta = hit.get("metadata") or {}
             key = identity(hit)
-            if not key or meta.get("project") != project:
+            if not key or meta.get("project") != project or meta.get("no_direct_answer"):
                 continue
-            if candidate is None and _local_candidate(part, hit):
+            original = existing.get(key, hit)
+            grade = (original.get("metadata") or {}).get("llm_rerank_score")
+            allowed = grade is None or (type(grade) in (int, float) and 4 < grade <= 10)
+            if candidate is None and allowed and key not in alternatives and (
+                _local_candidate(part, hit) or clause_candidate(part, hit, index, project)
+            ):
                 candidate = key
             if key in seen:
                 continue
@@ -338,6 +364,12 @@ def merge_parts(query, project, hits, batches):
             existing[key] = clean
         if candidate is not None:
             alternatives.append(candidate)
+    if not ordered:
+        # A subquery's first hit is not a full-query leader. With no primary
+        # results, admit only independently supported clauses, never raw context.
+        proof = assess_parts(query, extra, {})["signals"]["parts"]
+        supported = {pos for pos in proof["positions"] if pos}
+        return [row for pos, row in enumerate(extra, 1) if pos in supported]
     # Keep one occurrence of every original record, retaining only additions
     # that the clause matcher actually promoted into the first three slots.
     candidates = rank_parts(query, [*ordered[:12], *extra])

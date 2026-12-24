@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .retrieval_budget import record_cache_access
+from .retrieval_budget import record_cache_access, rerank_deadline_reached
 
 Grades = tuple[float, ...]
 
@@ -114,7 +114,7 @@ class ScoreCache:
         try:
             grades = await asyncio.shield(flight.task)
             with self._lock:
-                if self._pending.get(slot) is flight:
+                if self._pending.get(slot) is flight and not rerank_deadline_reached():
                     del self._pending[slot]
                     self._values[key] = (time.monotonic() + self._ttl, grades)
                     self._values.move_to_end(key)

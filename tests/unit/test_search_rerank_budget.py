@@ -115,6 +115,7 @@ def test_deadline_cancels_last_waiter_and_retry_can_cache_success(model, monkeyp
     "error, state, reason",
     [
         (httpx.ReadTimeout("private endpoint"), "timed_out", "provider_timeout"),
+        (httpx.ConnectError("private endpoint"), "failed", "transport_error"),
         (ValueError("private response"), "failed", "provider_error"),
     ],
 )
@@ -132,6 +133,48 @@ def test_error_cannot_look_successful_or_leak_data(
     assert asyncio.run(_run(llm.rerank_hits, trace)) == _hits()
     assert trace["status"] == state and trace["reason"] == reason
     assert not trace["cached"] and not model._values
+    assert "private" not in caplog.text + json.dumps(trace)
+
+
+@pytest.mark.parametrize(
+    "status, content, returned_model, finish_reason, reason",
+    [
+        (503, "private upstream failure", "fixture", "stop", "http_error"),
+        (200, "private malformed output", "fixture", "stop", "invalid_response"),
+        (200, '{"direct_answers": [', "fixture", "length", "truncated_response"),
+        (200, '{"direct_answers": [2]}', "private model", "stop", "model_mismatch"),
+        (200, '{"irrelevant": [1, 2]}', "fixture", "stop", "ranked"),
+    ],
+)
+def test_provider_response_outcome_is_bounded(
+    model, monkeypatch, caplog, status, content, returned_model, finish_reason, reason
+):
+    async def post(self, url, **kwargs):
+        return httpx.Response(
+            status,
+            request=httpx.Request("POST", url),
+            json={
+                "model": returned_model,
+                "choices": [{"finish_reason": finish_reason, "message": {"content": content}}],
+            },
+        )
+
+    monkeypatch.setattr(llm.httpx.AsyncClient, "post", post, raising=False)
+    monkeypatch.setattr(llm, "rerank_uses_paid", lambda: True)
+    monkeypatch.setattr(llm, "outbound", lambda value: value)
+    calls = []
+    monkeypatch.setattr(llm, "record_call", lambda task, ok, _: calls.append((task, ok)))
+    trace = {}
+    result = asyncio.run(_run(llm.rerank_hits, trace))
+    assert trace["reason"] == reason
+    completed = reason == "ranked"
+    assert trace["status"] == ("completed" if completed else "failed")
+    assert calls == [("rerank", completed)]
+    if completed:
+        assert all(hit["metadata"].get("no_direct_answer") for hit in result)
+    else:
+        assert result == _hits()
+        assert not model._values and not trace["cached"]
     assert "private" not in caplog.text + json.dumps(trace)
 
 

@@ -119,6 +119,13 @@ def apply_abstain(response: dict, request: Any) -> dict:
     answerability = response.get("answerability") or {}
     if not getattr(request, "abstain", False) or answerability.get("status") != "none":
         return response
+    retrieval = response.get("retrieval") or {}
+    plan = retrieval.get("query_plan") or {}
+    if plan.get("stages"):
+        response["retrieval"] = {
+            **retrieval,
+            "query_plan": {**plan, "stages": [s for s in plan["stages"] if s.get("name") != "source_ranks"]},
+        }
     # Positions refer to facts in the returned page, never the unverified
     # weak-match hints. Do not retain coordinates into a page we just hid.
     signals = answerability.get("signals") or {}

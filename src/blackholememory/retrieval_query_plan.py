@@ -14,6 +14,75 @@ _ALLOWED_ORIGINS = frozenset({"LOCAL", "GLOBAL"})
 _ALLOWED_ROUTES = frozenset({"vector", "exact-identifier", "alias", "lesson"})
 _ALLOWED_CONTOUR_NAMES = frozenset({"local_vector", "global_vector", "exact_identifier", "alias", "rerank"})
 _ALLOWED_CONTOUR_STATUS = frozenset({"completed", "failed", "timed_out", "disabled", "skipped"})
+_RERANK_REASONS = frozenset({
+    "ranked", "cache_hit", "empty", "budget_exhausted", "deadline",
+    "provider_timeout", "provider_error", "cancelled", "disabled", "confident_head",
+    "http_error", "transport_error", "invalid_response", "truncated_response", "model_mismatch",
+})
+_RANK_STAGES = ("hybrid", "model_input", "reranked", "filtered", "merged")
+
+
+def source_positions(hits: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """Request-local only. Never expose the lookup keys to a client."""
+    positions = {}
+    for rank, hit in enumerate(hits, 1):
+        if rank > 1000:
+            break
+        meta = hit.get("metadata") or {}
+        key = meta.get("source_id") or hit.get("id")
+        if isinstance(key, str) and key:
+            positions.setdefault(key, rank)
+    return positions
+
+
+def rank_receipt(page: list[dict], stages: dict, batches: dict) -> list[dict]:
+    """Only numeric ranks for the records actually on this page, no query text."""
+    clauses = [source_positions(rows) for rows in list(batches.values())[:2]]
+    receipt = []
+    for item in page[:200]:
+        key = (item.get("metadata") or {}).get("source_id") or item.get("id")
+        receipt.append({
+            **{name: stages[name].get(key) for name in _RANK_STAGES},
+            "clauses": [ranks.get(key) for ranks in clauses],
+        })
+    return receipt
+
+
+def _rank_stage(trace: Mapping[str, Any] | None, count: int) -> dict | None:
+    if not isinstance(trace, Mapping) or trace.get("schema_version") != "bhm.retrieval-contour-trace.v1":
+        return None
+    rows = trace.get("source_ranks")
+    if not isinstance(rows, list) or not rows or len(rows) != count:
+        return None
+
+    def rank(value):
+        return value if type(value) is int and 1 <= value <= 1000 else None
+
+    safe = []
+    for row in rows:
+        if not isinstance(row, Mapping) or not isinstance(row.get("clauses"), list):
+            return None
+        safe.append({
+            **{name: rank(row.get(name)) for name in _RANK_STAGES},
+            "clauses": [rank(n) for n in row["clauses"][:2]],
+        })
+    return {"name": "source_ranks", "rows": safe}
+
+
+def _clause_stage(trace):
+    if not isinstance(trace, Mapping) or trace.get("schema_version") != "bhm.retrieval-contour-trace.v1":
+        return None
+    results = trace.get("clause_searches")
+    if not isinstance(results, list):
+        return None
+    searches = []
+    for item in results[:2]:
+        if not isinstance(item, Mapping):
+            continue
+        part, status = item.get("part"), item.get("status")
+        if type(part) is int and 1 <= part <= 6 and isinstance(status, str) and status in _ALLOWED_CONTOUR_STATUS:
+            searches.append({"part": part, "status": status, "count": _bounded_count(item.get("count"), maximum=8)})
+    return {"name": "clause_searches", "results": searches} if searches else None
 
 
 def _bounded_count(value: object, *, maximum: int = 200) -> int:
@@ -59,10 +128,13 @@ def _contour_timing_stage(trace: Mapping[str, Any] | None) -> dict[str, Any] | N
         status = str(raw_contour.get("status") or "")
         if name not in _ALLOWED_CONTOUR_NAMES or status not in _ALLOWED_CONTOUR_STATUS:
             continue
+        reason = raw_contour.get("reason")
+        show_reason = name == "rerank" and isinstance(reason, str) and reason in _RERANK_REASONS
         contours.append(
             {
                 "name": name,
                 **({"cached": bool(raw_contour.get("cached"))} if name == "rerank" else {}),
+                **({"reason": reason} if show_reason else {}),
                 "enabled": bool(raw_contour.get("enabled")),
                 "status": status,
                 "duration_ms": _bounded_duration_ms(raw_contour.get("duration_ms")),
@@ -117,6 +189,10 @@ def build_retrieval_query_plan(
     ]
     if timing_stage := _contour_timing_stage(contour_trace):
         stages.append(timing_stage)
+    if ranks := _rank_stage(contour_trace, returned):
+        stages.append(ranks)
+    if clauses := _clause_stage(contour_trace):
+        stages.append(clauses)
     stages.extend([
         {"name": "fusion", "strategy": "existing-deterministic-ranker"},
         {"name": "post_filter", "graph_expansion_enabled": bool(include_graph_expansion)},

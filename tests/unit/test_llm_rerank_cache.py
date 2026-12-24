@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from blackholememory import llm_rerank, rerank_cache
+from blackholememory import llm_rerank, rerank_cache, retrieval_budget
 
 
 def _hits():
@@ -224,5 +224,46 @@ def test_ttl_and_lru(monkeypatch):
         await cache.get(b"b", compute)
         assert len(calls) == 5
         assert len(cache._values) == 2
+
+    asyncio.run(exercise())
+
+
+def test_result_after_wall_deadline_cannot_warm_cache(monkeypatch):
+    from types import SimpleNamespace
+
+    cache = rerank_cache.ScoreCache()
+    clock = [1.0]
+    monkeypatch.setattr(
+        retrieval_budget, "time", SimpleNamespace(perf_counter=lambda: clock[0])
+    )
+    attempts = 0
+
+    async def compute():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            # The wall deadline passes before asyncio's timeout callback executes.
+            clock[0] += 10.0
+        return (3.0,)
+
+    async def rank(query, hits):
+        await cache.get(b"same", compute)
+        return hits[::-1]
+
+    async def exercise():
+        trace = {}
+
+        async def run():
+            return await retrieval_budget.rerank_in_budget(
+                rank, "q", _hits(), clock[0], diagnostics=trace
+            )
+
+        assert await run() == _hits()
+        assert trace["reason"] == "deadline"
+        assert not cache._values and not cache._pending
+        await run()
+        assert trace["reason"] == "ranked" and attempts == 2
+        await run()
+        assert trace["reason"] == "cache_hit" and attempts == 2
 
     asyncio.run(exercise())

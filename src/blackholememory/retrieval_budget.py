@@ -20,6 +20,7 @@ _MODEL_BUDGET_SECONDS = 5.5
 
 @dataclass
 class _Run:
+    deadline: float
     status: str = "completed"
     reason: str = "ranked"
     cache_hits: int = 0
@@ -29,6 +30,12 @@ class _Run:
 # Pointwise scorer tasks share the requesting call's counters. A shared model
 # call carries no request identifiers, text, or mutable result records here.
 _CURRENT: ContextVar[_Run | None] = ContextVar("rerank_run", default=None)
+
+
+def rerank_deadline_reached() -> bool:
+    """The wall clock can pass the deadline before the event loop runs its timer."""
+    run = _CURRENT.get()
+    return run is not None and time.perf_counter() >= run.deadline
 
 
 def record_cache_access(*, hit: bool) -> None:
@@ -55,7 +62,7 @@ async def rerank_in_budget(
     """Keep the original ranking on a missed deadline, propagating external cancellation."""
     begin = time.perf_counter()
     remaining = max(0.0, min(_MODEL_BUDGET_SECONDS, _RERANK_CUTOFF - (begin - started)))
-    run = _Run()
+    run = _Run(deadline=begin + remaining)
     token = _CURRENT.set(run)
     try:
         if not hits:
@@ -71,14 +78,13 @@ async def rerank_in_budget(
         try:
             async with scope:
                 result = await rerank(query, candidates)
-            if scope.expired() or time.perf_counter() - begin > remaining:
+            if scope.expired() or rerank_deadline_reached():
                 record_rerank_outcome("timed_out", "deadline")
                 return hits
             return preserve_consensus(result, query) if run.status == "completed" else hits
         except TimeoutError:
-            record_rerank_outcome(
-                "timed_out", "deadline" if scope.expired() else "provider_timeout"
-            )
+            reason = "deadline" if scope.expired() or rerank_deadline_reached() else "provider_timeout"
+            record_rerank_outcome("timed_out", reason)
             return hits
         except Exception:  # Keep authoritative hits on an optional provider failure.
             record_rerank_outcome("failed", "provider_error")

@@ -25,6 +25,8 @@ from .retrieval_corroboration import protect_joint_leader
 from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
 from .retrieval_policy import lookup_parts, merge_parts, order_results
+from .retrieval_query_plan import rank_receipt, source_positions
+from .retrieval_clauses import reserve_candidates, restore_complements
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache, embedding_cache_key, embed_query_with_cache
 from .mem0_adapter import get_project_mem0_memory, storage_runtime_state
@@ -997,7 +999,12 @@ async def federated_search(
         metadata = hit["metadata"]
         titles[metadata["source_id"]] = metadata.pop("raw_title", None)
     ranked_hits = protect_joint_leader(length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered)))
+    stages = {"hybrid": source_positions(ranked_hits)}
+    if include_rerank and not temporal_filter_requested:
+        ranked_hits = reserve_candidates(query, project_name, ranked_hits)
+    stages["model_input"] = source_positions(ranked_hits)
     rerank_trace = {}
+    clause_trace = []
     batches = {}
     if include_rerank:
         # The scorer copies its input. Clause lookups read the original page
@@ -1010,10 +1017,15 @@ async def federated_search(
         else:
             ranked_hits, batches = await asyncio.gather(
                 scoring,
-                lookup_parts(query, project_name, ranked_hits, filters, federated_search, started),
+                lookup_parts(query, project_name, ranked_hits, filters, federated_search, started, diagnostics=clause_trace),
             )
+    stages["reranked"] = source_positions(ranked_hits)
     ranked_hits = retrieval_lessons.promote(ranked_hits, project_name, lesson)
-    ranked_hits = cap_checkpoints_in_top(prioritize_revision(query, demote_near_duplicates(ranked_hits)))
+    reviewed = prioritize_revision(query, demote_near_duplicates(ranked_hits))
+    ranked_hits = cap_checkpoints_in_top(reviewed)
+    stages["filtered"] = source_positions(ranked_hits)
+    if include_rerank and not temporal_filter_requested:
+        ranked_hits = restore_complements(query, project_name, reviewed, ranked_hits)
     trace_contours = [*results]
     if exact_contour is not None:
         trace_contours.append(exact_contour)
@@ -1027,14 +1039,18 @@ async def federated_search(
         if batches:
             ranked_hits = merge_parts(query, project_name, ranked_hits, batches)
         ranked_hits = order_results(query, ranked_hits, history=include_historical, hydrated=True)
+    page = ranked_hits[page_offset : page_offset + page_limit]
+    stages["merged"] = source_positions(ranked_hits)
+    trace = _federated_contour_trace(
+        started=started, embedding_duration_ms=embedding_duration_ms,
+        embedding_enabled=bool(query.strip()), contours=trace_contours,
+        exact_enabled=exact_task is not None, rerank=rerank_trace,
+    )
+    if include_rerank:
+        trace["source_ranks"] = rank_receipt(page, stages, batches)
+        trace["clause_searches"] = clause_trace
     return FederatedSearchOutcome(
-        hits=ranked_hits[page_offset : page_offset + page_limit],
+        hits=page,
         total=len(ranked_hits),
-        contour_trace=_federated_contour_trace(
-            started=started,
-            embedding_duration_ms=embedding_duration_ms,
-            embedding_enabled=bool(query.strip()),
-            contours=trace_contours,
-            exact_enabled=exact_task is not None, rerank=rerank_trace,
-        ),
+        contour_trace=trace,
     )
