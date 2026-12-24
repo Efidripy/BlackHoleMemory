@@ -17,7 +17,7 @@ _ALLOWED_CONTOUR_STATUS = frozenset({"completed", "failed", "timed_out", "disabl
 _RERANK_REASONS = frozenset({
     "ranked", "cache_hit", "empty", "budget_exhausted", "deadline",
     "provider_timeout", "provider_error", "cancelled", "disabled", "confident_head",
-    "http_error", "transport_error", "invalid_response", "truncated_response", "model_mismatch",
+    "http_error", "transport_error", "invalid_response", "truncated_response", "model_mismatch", "missing_identifier",
 })
 _RANK_STAGES = ("hybrid", "model_input", "reranked", "filtered", "merged")
 

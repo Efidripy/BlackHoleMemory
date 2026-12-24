@@ -14,7 +14,15 @@ from .retrieval_language import (
     compare_language,
 )
 from .retrieval_parts import _passage, _project, split_parts
-from .retrieval_supporting import _flag, _number, _valid_grade, _passages
+from .retrieval_supporting import (
+    _WORD,
+    _anchors,
+    _literal,
+    _flag,
+    _number,
+    _valid_grade,
+    _passages,
+)
 
 _SKIP = re.compile(
     r"(?im)^\s*(?:next(?: steps?)?|todo|планы?|далее|риски|risks?|"
@@ -174,6 +182,7 @@ def supported_pair(query: str, rows: list[dict]) -> bool:
         wanted = _terms(part)
         distinct = wanted - _terms(parts[1 - i])
         ids = _subjects(part)
+        required, phrases = _anchors(part, _WORD.findall(part))
         found = set()
         for row in rows:
             if not _eligible(row, project):
@@ -183,6 +192,14 @@ def supported_pair(query: str, rows: list[dict]) -> bool:
                 continue
             body = _SKIP.split(_passage(row)[:4000], maxsplit=1)[0]
             for sentence in _passages(body):
+                words = tuple(map(_literal, _WORD.findall(sentence)))
+                if not required.issubset(words) or any(
+                    not any(
+                        words[n : n + len(phrase)] == phrase for n in range(len(words))
+                    )
+                    for phrase in phrases
+                ):
+                    continue
                 actual = _terms(sentence)
                 if not distinct & actual or not ids.issubset(actual):
                     continue

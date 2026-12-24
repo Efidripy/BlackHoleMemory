@@ -21,7 +21,8 @@ from .app_runtime import ResponseTimeout, _env_float, _env_int
 from .config import settings
 from .retrieval_authority import current_metadata, with_conflicts
 from .retrieval_budget import rerank_in_budget
-from .retrieval_corroboration import protect_joint_leader
+from .retrieval_corroboration import missing_identifiers, protect_joint_leader
+from .retrieval_parts import split_parts
 from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
 from .retrieval_policy import lookup_parts, merge_parts, order_results
@@ -992,6 +993,13 @@ async def federated_search(
             "bhm.search.lessons", retrieval_lessons.review_candidates, settings.runtime_dir, project_name,
             query, filtered, _strict_retrieval_hits, filters,
         )
+    # No permutation of the eligible pool can supply an absent identifier.
+    # A compound request can still obtain it through a separate clause lookup.
+    absent = (
+        include_rerank and not temporal_filter_requested and not lesson
+        and 0 < len(filtered) <= 200 and not split_parts(query)
+        and missing_identifiers(query, filtered)
+    )
     # Titles are display data. Feeding them into ranking changes the lexical order.
     titles = {}
     for hit in filtered:
@@ -1006,7 +1014,10 @@ async def federated_search(
     rerank_trace = {}
     clause_trace = []
     batches = {}
-    if include_rerank:
+    if absent:
+        rerank_trace.update(enabled=True, status="skipped", reason="missing_identifier",
+                            cached=False, duration_ms=0.0, deadline_ms=0.0)
+    elif include_rerank:
         # The scorer copies its input. Clause lookups read the original page
         # and share the caller's lifetime, without recursively scoring results.
         scoring = rerank_in_budget(

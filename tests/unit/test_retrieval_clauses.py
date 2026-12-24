@@ -166,3 +166,80 @@ def test_only_numeric_ranks_and_known_reasons_are_exposed():
     )
     assert "source_ranks" not in json.dumps(hidden)
     assert "source_ranks" in json.dumps(plan)
+
+
+def test_introductory_request_is_not_a_separate_question():
+    for q in (
+        "Подскажи, работает ли резервное копирование?",
+        "Проверь, включили ли резервное копирование?",
+        "Известно, работает ли шлюз?",
+        "Расскажи, насколько вырос объём?",
+    ):
+        assert not split_parts(q)
+    assert len(split_parts("Где сохраняются логи, и работает ли сбор метрик?")) == 2
+
+
+def test_translated_topics_must_not_substitute_other_named_servers():
+    rows = [
+        hit("a", "Server logs are stored in the support directory in Chicago."),
+        hit("b", "Restore server backup from a daily snapshot in New York."),
+    ]
+    for city, other in [
+        ("«Москва»", "«Тольятти»"),
+        ("Москва", "Тольятти"),
+        ("«запад 1»", "«восток 2»"),
+    ]:
+        query = (
+            f"Где хранятся логи сервера {city}? Как восстановить бэкап сервера {other}?"
+        )
+        assert not supported_pair(query, rows)
+
+
+def test_dependency_below_four_context_hits_still_supplies_evidence():
+    from blackholememory.retrieval_policy import evaluate
+
+    a, b = sources()
+    a["metadata"].update(semantic_rank=8, lexical_rank=8)
+    noise = [
+        hit(
+            str(i),
+            f"Orion-102 gateway logs are not available in location {i}.",
+            semantic_rank=i,
+            lexical_rank=i,
+        )
+        for i in range(1, 5)
+    ]
+
+    async def lookup(part, *args, **kw):
+        return [a, *noise][: kw["limit"]], 5
+
+    batches = asyncio.run(
+        lookup_parts(QUERY, "demo", [b], {}, lookup, time.perf_counter())
+    )
+    result = merge_parts(QUERY, "demo", [b], batches)
+    assert {row["id"] for row in result[:2]} == {"a", "b"}
+    assert (
+        evaluate(MemoryAdvancedSearchRequest(query=QUERY), result)["signals"]["parts"][
+            "status"
+        ]
+        == "complete"
+    )
+
+
+def test_pascal_case_subject_cannot_borrow_a_nearby_product():
+    from blackholememory.retrieval_corroboration import (
+        missing_identifiers,
+        missing_subjects,
+    )
+
+    q = "Как настроить BronzeRelay для очереди QuartzWorker?"
+    other = hit("r", "QuartzWorker is available. Bronze Relay is a separate task.")
+    assert missing_subjects(q, [other])
+    assert missing_subjects(
+        q, [hit("x", "QuartzWorker and BronzeRelayBeta.\nQuestions: BronzeRelay?")]
+    )
+    actual = hit("s", "BronzeRelay sends jobs to QuartzWorker.")
+    assert not missing_subjects(q, [actual])
+    assert not missing_identifiers(q, [other] * 5 + [actual])
+    assert missing_subjects(q, [other] * 5 + [actual])
+    assert not missing_identifiers("BlackHoleMemory", [other])

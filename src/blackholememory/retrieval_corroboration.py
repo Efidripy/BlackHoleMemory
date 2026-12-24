@@ -16,7 +16,7 @@ _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
 _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{2,48})+\b")
 _IDENTIFIER = re.compile(
-    r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[\w-]*|[A-Z][a-z]+(?:[A-Z][a-z]+){2,})(?![\w-])"
+    r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[\w-]*|[A-Z][a-z]+(?:[A-Z][a-z]+)+)(?![\w-])"
 )
 
 
@@ -27,8 +27,8 @@ def _text(item: Mapping[str, Any]) -> str:
     return f"{str(title)[:400]}\n{strip_questions(body[:16384])}"
 
 
-def missing_subjects(query: str, memories: list[dict]) -> bool:
-    """A model grade cannot supply missing subjects or resource setup instructions."""
+def missing_identifiers(query: str, memories: list[dict]) -> bool:
+    """Check all literal names, including two-part PascalCase product names."""
     if len(query) > 512:
         return False
     identifiers = {name.casefold() for name in _IDENTIFIER.findall(query)} - {
@@ -54,11 +54,20 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
     if identifiers:
         present = {
             word.casefold()
-            for hit in memories[:5]
+            for hit in memories
             for word in re.findall(r"[\w-]+", _text(hit))
         }
         if identifiers - present:
             return True
+    return False
+
+
+def missing_subjects(query: str, memories: list[dict]) -> bool:
+    """A model grade cannot supply missing subjects or resource setup instructions."""
+    if len(query) > 512:
+        return False
+    if missing_identifiers(query, memories[:5]):
+        return True
     if not re.search("[а-яА-ЯёЁ]", query):
         return False
     names = {

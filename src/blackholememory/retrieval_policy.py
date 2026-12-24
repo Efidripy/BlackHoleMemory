@@ -327,7 +327,7 @@ def merge_parts(query, project, hits, batches):
     for part in missing:
         batch = batches[part]
         candidate = None
-        for index, hit in enumerate(batch[:4]):
+        for index, hit in enumerate(batch[:8]):
             meta = hit.get("metadata") or {}
             key = identity(hit)
             if not key or meta.get("project") != project or meta.get("no_direct_answer"):
@@ -335,7 +335,7 @@ def merge_parts(query, project, hits, batches):
             original = existing.get(key, hit)
             grade = (original.get("metadata") or {}).get("llm_rerank_score")
             allowed = grade is None or (type(grade) in (int, float) and 4 < grade <= 10)
-            if candidate is None and allowed and key not in alternatives and (
+            if index < 4 and candidate is None and allowed and key not in alternatives and (
                 _local_candidate(part, hit) or clause_candidate(part, hit, index, project)
             ):
                 candidate = key
@@ -372,7 +372,10 @@ def merge_parts(query, project, hits, batches):
         return [row for pos, row in enumerate(extra, 1) if pos in supported]
     # Keep one occurrence of every original record, retaining only additions
     # that the clause matcher actually promoted into the first three slots.
-    candidates = rank_parts(query, [*ordered[:12], *extra])
+    # The coverage window holds 24 records. Inspect all eight hits per
+    # subquery before pruning, even when shorter context lists filled up.
+    prefix = min(12, 24 - len(extra))
+    candidates = rank_parts(query, [*ordered[:prefix], *extra])
     # A short original page alone does not qualify an unrelated addition.
     confirmed = assess_parts(query, candidates[:3], {})["signals"]["parts"]
     promoted = {id(candidates[pos - 1]) for pos in confirmed["positions"] if pos}
