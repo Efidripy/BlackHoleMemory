@@ -22,9 +22,16 @@ _APPENDIX = re.compile(
     r"(?im)^[ \t]*(?:questions|вопросы|синонимы|synonyms|keywords|ключевые слова|aliases|tags|теги)\s*:"
 )
 _TASK_TITLE = re.compile(
-    r"(?im)^[ \t]*(?:title|(?:conversation_notes:[ \t]+)?task_id):[ \t]+"
+    r"(?im)^[ \t]*(?:title|(?:conversation_notes:[ \t]+)?task_id):[ \t]+(?:task[ \t]+)?"
     r"([a-z]{2,12}-\d{1,8}(?:\.\d{1,6}){0,3}[a-z]?)"
-    r"(?:-[a-z]{3,32}){2,10}[ \t]*\r?$"
+    r"(?:-[a-z]{3,32}){2,10}(?:-\d{8})?[ \t]*\r?$"
+)
+_ENDPOINTS = re.compile(
+    r"(?<![\w.-])(?P<prefix>[a-z]{2,12}-)(?P<first>\d{1,8})-(?P=prefix)(?P<last>\d{1,8})(?![\w+-]|\.\w)",
+    re.I,
+)
+_ENUMERATION = re.compile(
+    r"(?<![\w.-])([a-z]{2,12}-)(\d{1,8}(?:/\d{1,8}){1,7})(?![\w+/-]|\.\w)", re.I
 )
 
 
@@ -34,6 +41,13 @@ def references(text: str) -> tuple[str, ...]:
     # Never strip suffixes from free text or ordinary named release tags.
     if "hybrid session record:" in text[:512].lower():
         keys.update(dict.fromkeys(name.lower() for name in _TASK_TITLE.findall(text)))
+    # A range supplies its explicit endpoints only. Do not invent the
+    # intermediate items, expand dates or interpret a bare ratio as a task.
+    for pair in _ENDPOINTS.finditer(text):
+        prefix = pair["prefix"].lower()
+        keys[prefix + pair["first"]] = keys[prefix + pair["last"]] = None
+    for prefix, suffixes in _ENUMERATION.findall(text):
+        keys.update(dict.fromkeys(prefix.lower() + n for n in suffixes.split("/")))
     return tuple(keys)
 
 
@@ -66,6 +80,14 @@ def lookup_keys(text: str, *, query: bool = False) -> tuple[str, ...]:
     return tuple(dict.fromkeys(keys))
 
 
+def _slug_forms(key: str) -> tuple[str, ...]:
+    """Some generated metadata omits the separator before the issue number."""
+    alternate = re.sub(
+        r"^([a-z]{2,12})-(?=\d)|^([a-z]+\d+-[a-z]+)\.(?=\d)", r"\1\2", key
+    )
+    return (key,) if alternate == key else (key, alternate)
+
+
 class ReferenceReader:
     """Optional read capability of the SQLite repository."""
 
@@ -74,8 +96,18 @@ class ReferenceReader:
             return []
         # Bound the inner query before applying substring tests. No revision
         # bodies, projected payloads, unindexed fallback, or schema changes.
+        forms = {key: _slug_forms(key) for key in wanted}
+        needles = tuple(
+            dict.fromkeys(v for variants in forms.values() for v in variants)
+        )
+        patterns = {
+            key: re.compile(
+                r"(?<![\w.])(?:" + "|".join(map(re.escape, variants)) + r")(?![\w.])"
+            )
+            for key, variants in forms.items()
+        }
         predicates = " OR ".join(
-            "instr(lower(title || ' ' || slug), ?) > 0" for _ in wanted
+            "instr(lower(title || ' ' || slug), ?) > 0" for _ in needles
         )
         sql = (
             "SELECT memory_id, title, slug FROM ("
@@ -95,15 +127,15 @@ class ReferenceReader:
                 ):
                     slug = "substr(coalesce(upsert_key,''),1,256)"
                 for mid, title, key_text in db.execute(
-                    sql.format(slug=slug), (project, *wanted)
+                    sql.format(slug=slug), (project, *needles)
                 ):
                     exact = lookup_keys(title)
                     for key in wanted:
                         # A key may have a trailing slug. Only the hydrated
                         # body can establish the actual token boundary.
-                        if (key in exact or key in key_text.lower()) and len(
-                            matches[key]
-                        ) < 12:
+                        if (
+                            key in exact or patterns[key].search(key_text.lower())
+                        ) and len(matches[key]) < 12:
                             matches[key].append(mid)
         except sqlite3.OperationalError as exc:
             _LOG.warning("Optional title lookup unavailable (%s)", type(exc).__name__)
@@ -124,7 +156,9 @@ def title_candidates(service, project, wanted, present):
         try:
             ids.extend(_lookup_ids(repo, project, commits[0]))
         except sqlite3.OperationalError as exc:
-            _LOG.warning("Optional revision lookup unavailable (%s)", type(exc).__name__)
+            _LOG.warning(
+                "Optional revision lookup unavailable (%s)", type(exc).__name__
+            )
     return [
         {
             "id": mid,

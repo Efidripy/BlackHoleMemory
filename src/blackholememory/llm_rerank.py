@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from .paid_llm_metrics import _METRIC_LOCK, record_rerank_usage
 from .rerank_parsing import _parse_listwise, _parse_listwise3
 from .rerank_passages import focused_passage
 from .retrieval_evidence import _tokens
@@ -319,6 +320,8 @@ async def _recorded_post(
 ) -> Any:
     paid = rerank_uses_paid()
     started = time.perf_counter()
+    response_payload = None
+    ok = False
     try:
         response = await client.post(endpoint, json=payload, timeout=timeout_s)
         response.raise_for_status()
@@ -334,13 +337,20 @@ async def _recorded_post(
             raise
         except (TypeError, ValueError, OverflowError, RecursionError):
             raise _InvalidResponse("invalid completion response") from None
-    except (asyncio.CancelledError, Exception):
+        ok = True
+        return result
+    finally:
         if paid:
-            record_call("rerank", False, (time.perf_counter() - started) * 1000.0)
-        raise
-    if paid:
-        record_call("rerank", True, (time.perf_counter() - started) * 1000.0)
-    return result
+            # Account once per HTTP attempt, including a rejected completion.
+            # A cache hit never enters this function.
+            with _METRIC_LOCK:
+                record_call("rerank", ok, (time.perf_counter() - started) * 1000.0)
+                if type(response_payload) is dict:
+                    try:
+                        record_rerank_usage(response_payload.get("usage"))
+                    except Exception:
+                        # Optional usage must never mask a score or provider failure.
+                        pass
 
 
 async def _request_listwise(

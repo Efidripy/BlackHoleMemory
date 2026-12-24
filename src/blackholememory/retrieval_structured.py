@@ -9,7 +9,7 @@ from .retrieval_parts import split_parts
 from .retrieval_evidence import strip_questions
 from .retrieval_recall import concepts
 from .retrieval_references import _REF, references
-from .retrieval_supporting import _WORD, _anchors, _literal
+from .retrieval_supporting import _WORD, _anchors, _literal, _number
 
 _RECORD = re.compile(
     r"(?i)\A(?:[\w.-]+ )?(?:hybrid session record|checkpoint):[ \t]*\r?\n"
@@ -86,6 +86,80 @@ def _topics(text: str) -> set[str]:
     if re.search(r"(?i)\b(?:hard[- ]delete|окончательн\w* удалени\w*)\b", original):
         topics.add("hard-delete")
     return topics
+
+
+_LOCATION = re.compile(r"\b(?:где|куда|where)\b", re.I)
+_STAGE = re.compile(
+    r"\b(?:на каком этапе|на какой стадии|at (?:what|which) stage)\b", re.I
+)
+_PLACE = re.compile(
+    r"\b(?:in|at|via|on|в|через|на)\s+(?:the\s+)?(?:/[\w./-]+|[\w.-]+\s+(?:panel|dashboard|file|page|tab)|панел\w*|файл\w*)",
+    re.I,
+)
+_SEQUENCE = re.compile(
+    r"\b(?:before|after|перед|после|до)\s+(?:the\s+)?[\w-]+(?:\s+[\w-]+)?", re.I
+)
+_EVENT_OWNER = re.compile(r"(?i)\b(?:после внедрения|after implementing)\s+$")
+_DETAIL_ALIASES = {
+    "пакетных": "batch",
+    "batches": "batch",
+    "аренду": "lease",
+    "расхождения": "drift",
+    "состояние": "state",
+    "границы": "boundary",
+}
+_DETAIL_FILLER = set(
+    "этапе стадии stage decision обработки проверять query посмотреть внедрения "
+    "see view find inspect available visible checked processing".split()
+)
+
+
+def _detail_terms(text: str) -> set[str]:
+    # Keep protocol and field names even when search treats them as common.
+    literals = set(
+        re.findall(r"(?i)\b(?:rest|mcp|http|api|state|состояние)\b", text.lower())
+    )
+    return {
+        _DETAIL_ALIASES.get(w, w) for w in concepts(text) | literals
+    } - _DETAIL_FILLER
+
+
+def _detail_span(question: str, done: str) -> tuple[int, int] | None:
+    """Bind the subject and destination or event order in a short completed fact."""
+    location = _LOCATION.search(question)
+    if not location and not _STAGE.search(question):
+        return None
+    if re.search(
+        r'(?i)["«“\x60]|\b(?:если|при|кроме|только|или|либо|unless|except|only|or|during|before|after|перед|после)\b',
+        question,
+    ):
+        return None
+    wanted = _detail_terms(question)
+    if len(wanted) < 3:
+        return None
+    parts = list(re.finditer(r"[^;!\r\n]+?(?:[.!](?=\s|$)|(?=;|$))", done))
+    for i, part in enumerate(parts):
+        if re.search(
+            r"(?i)\b(?:old|formerly|previously|instead|but|or|раньше|ранее|вместо|или|но)\b|,\s+",
+            part[0],
+        ):
+            continue
+        if not wanted <= _detail_terms(part[0]):
+            continue
+        if location and _PLACE.search(part[0]):
+            return part.span()
+        if not location:
+            if _SEQUENCE.search(part[0]):
+                return part.span()
+            # Only a labelled check directly following the scope may inherit it.
+            if i + 1 < len(parts) and re.fullmatch(
+                r"(?i)\s*(?:preflight|validation|check|проверка)\s+"
+                + _SEQUENCE.pattern
+                + r"\.?\s*",
+                parts[i + 1][0],
+            ):
+                return part.start(), parts[i + 1].end()
+    return None
 
 
 def _parts(query: str, keys: tuple[str, ...]) -> list[str]:
@@ -217,7 +291,6 @@ def structured_evidence(query: str, rows: list[dict]) -> list[dict]:
             continue
         if (
             len(owners) != 1
-            or not reference_rank(row)
             or _BLOCK.search(title + "\n" + done)
             or "?" in done
             or re.search(r"(?im)^(?:title|done):", body[record.end() :])
@@ -228,6 +301,29 @@ def structured_evidence(query: str, rows: list[dict]) -> list[dict]:
             return []
         part = keys.index(key) + 1
         question = _REF.sub(" ", parts[part - 1])
+        if len(keys) == 1 and (owner := _REF.search(query)):
+            # Only the implementation of this very task is implicit in done.
+            question = (
+                _EVENT_OWNER.sub("", query[: owner.start()])
+                + " "
+                + query[owner.end() :]
+            )
+        if len(keys) == 1 and (detail := _detail_span(question, done)):
+            # A bilingual match can have a poor lexical rank. Require a
+            # leading semantic hit and an exact task owner in that case.
+            if reference_rank(row) or (
+                _number(row, "semantic_rank") in (1, 2)
+                and 1 <= (_number(row, "lexical_rank") or 0) <= 32
+                and 0.6 <= (_number(row, "raw_qdrant_score") or 0) <= 1
+            ):
+                start, end = detail
+                origin = record.start("done")
+                found[key] = dict(
+                    position=pos, part=part, start=origin + start, end=origin + end
+                )
+                continue
+        if not reference_rank(row):
+            return []
         if (
             part == 2
             and not split_parts(query)

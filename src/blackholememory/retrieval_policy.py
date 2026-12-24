@@ -10,7 +10,8 @@ from typing import Any
 
 from .retrieval_scope import resolve_history_scope
 from .retrieval_structured import structured_evidence
-from .retrieval_references import references
+from .retrieval_references import references, revisions
+from .retrieval_check_evidence import check_evidence
 from .retrieval_counters import counter_request
 from .retrieval_readings import check_span
 from .retrieval_time import assess_time, rank_temporal
@@ -114,6 +115,72 @@ _CURRENT_REQUEST = re.compile(
     r"\b(?:будет|будут|собираемся|следует|предстоит|стоит ли|"
     r"will|should|would|how (?:can|do) (?:we|i)|why (?:does|is))\b"
 )
+_PAST_RESULT = re.compile(
+    r"\b(?:занял[аои]?|вернул[аои]?|прош(?:ел|л[аои])|зафиксировал[аои]?|"
+    r"подтвердил[аои]?|завершил[аои]?|сочли|выдал[аои]?|получил[аои]?|"
+    r"took|returned|reported|recorded|passed|happened|differed|completed)\b"
+)
+_BARE_OBJECT = re.compile(
+    r"(?:какую|какой|какие|сколько)\s+(?:верси[юи]|статус|параметр[ы]?|значени[яе]|"
+    r"результат[ы]?|число|количество|объем|размер|время)(?:\s+[\w.-]+){0,3}"
+)
+_PRESENT_ACTION = re.compile(
+    r"\b(?:\w+ть(?:ся)?|можно|надо|нужн\w*|есть|работает|используется|выбрать|подходит|"
+    r"показывает|возвращает|can|is|are|does|do|need|please)\b"
+)
+
+
+def _past_event(text: str, parts: list[str], anchored: bool) -> bool:
+    """Resolve elliptical event questions without widening an unrelated clause."""
+    if _PRESENT.search(text):
+        return False
+    revision = bool(
+        revisions(text, query=True)
+        and re.search(r"\b(?:commit|revision|коммит\w*|ревизи\w*)\b", text)
+    )
+    if revision and not parts and re.fullmatch(r"could\b[^?!.]{1,400}\?", text):
+        return not re.search(r"\b(?:we|i|you|please|now|tomorrow)\b", text)
+    if (
+        not parts
+        and _EVENT.search(text)
+        and re.search(
+            r"\bзапланировали после (?:окончания|завершения|закрытия|проверки|выпуска)\b",
+            text,
+        )
+    ):
+        return True
+    if not (anchored or revision or references(text)):
+        return False
+    clauses = parts or [text]
+    if not (_EVENT.search(text) or _PAST_QUESTION.search(text)):
+        return False
+
+    def past(part: str) -> bool:
+        # "What is the reported value?" asks for current state. A past
+        # participle by itself cannot change the search scope.
+        if re.search(r"\b(?:is|are|does|do|can)\b", part) and not re.search(
+            r"\b(?:did|was|were)\b", part
+        ):
+            return False
+        return bool(
+            _ACTION.search(part)
+            or _PAST_VERB.search(part)
+            or _PAST_RESULT.search(part)
+            or _PAST_QUESTION.search(part)
+        )
+
+    if all(past(p) for p in clauses):
+        return True
+    if len(clauses) != 2 or re.search(r"[?!].*\w", text):
+        return False
+    left, right = clauses
+    if past(left) and right.strip(" ?.") in {"почему", "зачем", "why"}:
+        return True
+    return bool(
+        past(right)
+        and _BARE_OBJECT.fullmatch(left)
+        and not _PRESENT_ACTION.search(left)
+    )
 
 
 def historical_question(query: str) -> bool:
@@ -131,15 +198,7 @@ def historical_question(query: str) -> bool:
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
     parts = [part.casefold().replace("ё", "е") for part in split_parts(query)]
-    if (
-        references(text)
-        and not _PRESENT.search(text)
-        and all(
-            _ACTION.search(part) or _PAST_VERB.search(part)
-            for part in (parts or [text])
-        )
-        and _EVENT.search(text)
-    ):
+    if _past_event(text, parts, anchored):
         return True
     if parts and not anchored:
         # A cause, the fix and its outcome can each be a separate question.
@@ -269,6 +328,7 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
         and (
             proof := local_evidence(request.query, memories[:3])
             or structured_evidence(request.query, memories[:3])
+            or check_evidence(request.query, memories[:3])
         )
     ):
         result = {
