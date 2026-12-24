@@ -12,6 +12,8 @@ from .retrieval_scope import resolve_history_scope
 from .retrieval_structured import structured_evidence
 from .retrieval_references import references, revisions
 from .retrieval_check_evidence import check_evidence
+from .retrieval_paired_counts import paired_counts
+from .retrieval_clause_hints import admit_hints
 from .retrieval_counters import counter_request
 from .retrieval_readings import check_span
 from .retrieval_time import assess_time, rank_temporal
@@ -118,6 +120,7 @@ _CURRENT_REQUEST = re.compile(
 _PAST_RESULT = re.compile(
     r"\b(?:занял[аои]?|вернул[аои]?|прош(?:ел|л[аои])|зафиксировал[аои]?|"
     r"подтвердил[аои]?|завершил[аои]?|сочли|выдал[аои]?|получил[аои]?|"
+    r"разрешал[аои]?|действовал[аои]?|охватывал[аои]?|применял[аои]сь|"
     r"took|returned|reported|recorded|passed|happened|differed|completed)\b"
 )
 _BARE_OBJECT = re.compile(
@@ -280,6 +283,29 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
     result = assess_parts(request.query, memories, base)
     signals = result.get("signals") or {}
     parts = signals.get("parts") or {}
+    if (
+        (base.get("status") != "none" or base.get("reason") == "low_query_coverage")
+        and signals.get("time_intent") in (None, "current")
+        and not signals.get("possible_conflict")
+        and not signals.get("open_temporal_conflict")
+        and not any(
+            getattr(request, name, None)
+            for name in (
+                "projects",
+                "as_of",
+                "valid_from",
+                "valid_to",
+                "include_archived",
+                "include_temporal_unknown",
+            )
+        )
+        and (proof := paired_counts(request.query, memories))
+    ):
+        return {
+            "status": "weak",
+            "reason": "paired_measurements",
+            "signals": {**base["signals"], "local_evidence": proof},
+        }
     if not parts and counter_request(request.query):
         # Lexical overlap and a high model grade cannot establish a count.
         # Require one eligible, unambiguous reading on the returned page.
@@ -516,6 +542,10 @@ def prepare_review(query, project, rows, additions, lesson):
     from .retrieval_recall import reserve_paraphrases
     from .retrieval_references import reserve_references
 
+    if not lesson:
+        rows = admit_hints(query, project, rows, additions)
+        included = {id(row) for row in rows}
+        additions = [row for row in additions if id(row) not in included]
     rows = reserve_candidates(query, project, rows)
     rows = reserve_paraphrases(query, project, rows)
     if lesson:

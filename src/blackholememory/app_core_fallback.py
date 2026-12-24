@@ -26,7 +26,7 @@ from .retrieval_parts import split_parts
 from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
 from .retrieval_policy import lookup_parts, merge_parts, order_results, prepare_review, review_pool
-from .retrieval_references import lookup_keys, title_candidates
+from .retrieval_clause_hints import find_suggestions
 from .retrieval_trace import rank_receipt, source_positions
 from .retrieval_recall import candidate_limit, shortlist
 from .retrieval_contours import _TimedRetrievalContour, _federated_contour_trace
@@ -928,11 +928,10 @@ async def federated_search(
 
     # Deduplication compares content. A revoked, stale point must not displace
     # a different live ID whose projected text happened to be identical.
-    wanted = lookup_keys(query, query=True) if include_rerank and not temporal_filter_requested and len(query) <= 512 else ()
     suggested = []
-    if 1 <= len(wanted) <= 4:
+    if include_rerank and not temporal_filter_requested and len(query) <= 512:
         suggested = await rt._run_bounded_read(
-            "bhm.search.titles", title_candidates, rt._memory_service(), project_name, wanted, set(),
+            "bhm.search.titles", find_suggestions, rt._memory_service(), project_name, query,
         )
     existing = source_positions(candidates)
     suggestions = [hit for hit in suggested if hit["id"] not in existing]

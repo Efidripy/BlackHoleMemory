@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Mapping
 
 from .retrieval_evidence import _tokens, strip_questions
+from .retrieval_references import release_labels
 from .temporal_contract import temporal_timestamp
 from .retrieval_language import _concepts, _words, _GENERIC, _PART
 
@@ -165,6 +166,8 @@ def parse_time(query: str) -> TimeIntent | None:
         return None
     text = _NAMED_DAY.sub(_normalize_day, query.casefold().replace("ё", "е"))
     dates, versions = _dates(text), _versions(text)
+    if dates:
+        versions += tuple(sorted(release_labels(text)))
     past, current = bool(_PAST.search(text)), bool(_CURRENT.search(text))
     change = bool(_CHANGE.search(text))
     why = bool(_WHY.search(text) and change)
@@ -324,6 +327,8 @@ def _match(
     basis = "valid_from" if start else "observed_at"
     dates = set(_dates(_NAMED_DAY.sub(_normalize_day, text))) if intent.dates else set()
     tokens = set(_versions(text)) if intent.versions else set()
+    if intent.dates and intent.versions:
+        tokens.update(release_labels(text))
     markers = {translated} if translated else set(intent.versions) & tokens
     for target in intent.dates:
         if intent.as_of:
@@ -349,6 +354,13 @@ def _match(
     if intent.dates or intent.versions:
         if not markers:
             return None
+        if len(intent.dates) == len(intent.versions) == 1 and not intent.comparison:
+            # A release at a particular date is one fact. Do not combine a
+            # date from one event and a version from a different event.
+            if not {intent.dates[0], intent.versions[0]} <= markers:
+                return None
+            if len(tokens) > 1 or (not intent.as_of and len(dates) > 1):
+                return None
         if markers & tokens and not markers & set(intent.dates):
             basis, stamp = "version_mention", None
     past = bool(_PAST.search(text))

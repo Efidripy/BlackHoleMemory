@@ -33,6 +33,24 @@ _ENDPOINTS = re.compile(
 _ENUMERATION = re.compile(
     r"(?<![\w.-])([a-z]{2,12}-)(\d{1,8}(?:/\d{1,8}){1,7})(?![\w+/-]|\.\w)", re.I
 )
+_PHASE_TITLE = re.compile(
+    r"(?im)^title:[ \t]+([a-z]{1,6}\d{1,6}(?:\.\d{1,6}){1,3})-"
+    r"([a-z]{2,8})(\d{1,8})(?:-[a-z]{2,32}){2,10}[ \t]*\r?$"
+)
+_PRODUCT_VERSION = re.compile(
+    r"(?<![\w.-])([a-z][a-z0-9]{1,24}-v\d{1,5})(?![\w+-]|\.\w)", re.I
+)
+_DATED_RELEASE_TITLE = re.compile(
+    r"(?im)^title:[ \t]+([a-z][a-z0-9]{1,24}-v\d{1,5})(?:-[a-z]{2,32}){2,10}-(\d{8})(?=\s|$)"
+)
+
+
+def release_labels(text: str) -> set[str]:
+    """Keep product and major version together, including dated task titles."""
+    labels = {s.lower() for s in _PRODUCT_VERSION.findall(text)}
+    if "hybrid session record:" in text[:512].lower():
+        labels.update(label.lower() for label, _ in _DATED_RELEASE_TITLE.findall(text))
+    return labels
 
 
 def references(text: str) -> tuple[str, ...]:
@@ -41,6 +59,11 @@ def references(text: str) -> tuple[str, ...]:
     # Never strip suffixes from free text or ordinary named release tags.
     if "hybrid session record:" in text[:512].lower():
         keys.update(dict.fromkeys(name.lower() for name in _TASK_TITLE.findall(text)))
+        # A generated phase prefix is credible only with the full work
+        # reference repeated separately in the record.
+        for phase, prefix, number in _PHASE_TITLE.findall(text):
+            if f"{prefix.lower()}-{number}" in keys:
+                keys[phase.lower()] = None
     # A range supplies its explicit endpoints only. Do not invent the
     # intermediate items, expand dates or interpret a bare ratio as a task.
     for pair in _ENDPOINTS.finditer(text):
@@ -72,11 +95,20 @@ def revisions(text: str, *, query: bool = False) -> tuple[str, ...]:
 
 def lookup_keys(text: str, *, query: bool = False) -> tuple[str, ...]:
     keys = references(text) + revisions(text, query=query)
+    if "-v" in text.lower():
+        keys += tuple(sorted(release_labels(text)))
     if re.search(r"\b\d{4}\b", text):
         from .retrieval_time import _dates, _NAMED_DAY, _normalize_day
 
         days = _dates(_NAMED_DAY.sub(_normalize_day, text.casefold()))
         keys += tuple(day.isoformat() for day in days)
+    if "hybrid session record:" in text[:512].lower():
+        from .retrieval_time import _dates
+
+        for _, day in _DATED_RELEASE_TITLE.findall(text):
+            keys += tuple(
+                d.isoformat() for d in _dates(f"{day[:4]}-{day[4:6]}-{day[6:]}")
+            )
     return tuple(dict.fromkeys(keys))
 
 
@@ -150,11 +182,16 @@ def title_candidates(service, project, wanted, present):
         return []
     ids = list(lookup(project, wanted))
     commits = [key for key in wanted if _REVISION.fullmatch(key)]
-    if len(commits) == 1 and callable(getattr(repo, "_read_connection", None)):
+    # A decision number may occur only in the body of the current revision.
+    # Reuse the same bounded lookup as Git references, never older revisions.
+    token = commits[0] if len(commits) == 1 else None
+    if not ids and len(wanted) == 1 and _REF.fullmatch(wanted[0]):
+        token = wanted[0]
+    if token and callable(getattr(repo, "_read_connection", None)):
         from .sqlite_exact_search import _lookup_ids
 
         try:
-            ids.extend(_lookup_ids(repo, project, commits[0]))
+            ids.extend(_lookup_ids(repo, project, token))
         except sqlite3.OperationalError as exc:
             _LOG.warning(
                 "Optional revision lookup unavailable (%s)", type(exc).__name__

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from .retrieval_evidence import strip_questions
 from .retrieval_parts import split_parts
 from .retrieval_language import _GENERIC, _concepts, _words
+from .retrieval_supporting import _flag, _valid_grade
+from .retrieval_time import _NAMED_DAY, _normalize_day
 
 # Retrieval-only associations. A related word is a reason to read a record,
 # never a reason to treat it as proof. Literal names and numbers stay intact.
@@ -129,6 +131,57 @@ def concepts(text: str) -> set[str]:
     return related_terms(set(words + subwords))
 
 
+# Additional associations for candidate admission only. Do not feed them
+# into evidence coverage, refusal decisions or model grades.
+_CLAUSE_GROUPS = (
+    "snapshot снимке снимку снимком снимках",
+    "taxonomy taxonomies таксономия таксономии таксономию классификация классификации",
+    "migration мигрировали мигрировал мигрирована",
+    "brand branding branded бренд бренда брендинг брендинга переименовали",
+    "interface ui интерфейс интерфейса интерфейсе интерфейсы",
+    "integration integrate integrating интегрировали интегрирован подключили внедрили",
+    "wrapper wrappers обертка обертке обертки обертку",
+    "update refresh refreshed refreshing обновляли обновляется обновлять",
+    "skip skipped пропуск пропустили пропущен пропущена",
+    "brightness bright overbright яркость яркости яркий яркие ярких",
+    "halo halos glow свечение свечения ореол ореолы ореолов",
+    "soft softened soften смягчили смягчить смягчение",
+)
+_CLAUSE_ALIASES = {w: g.split()[0] for g in _CLAUSE_GROUPS for w in g.split()}
+_HTTP_STATUS = re.compile(r"\bhttp[ /-]+([1-5]\d\d)\b")
+_WRITE = re.compile(r"\b(?:при|для|во время|ошибк[аиу]) записи\b")
+_CAUSE = re.compile(r"\b(?:root causes?|causes?|причин[аыуе]?)\b")
+
+
+def clause_terms(part: str) -> set[str]:
+    """Comparable hints for one clause, a title, a slug or a source passage."""
+    text = _NAMED_DAY.sub(_normalize_day, part.casefold().replace("ё", "е"))
+    terms = {_CLAUSE_ALIASES.get(w, w) for w in concepts(text)}
+    if re.search(r"\bui\b", text):
+        terms.add("interface")
+    if _WRITE.search(text):
+        terms.add("write")
+    if _CAUSE.search(text):
+        terms.add("cause")
+    terms.update("http-" + code for code in _HTTP_STATUS.findall(text))
+    return terms
+
+
+def clause_overlap(wanted: set[str], actual: set[str]) -> set[str]:
+    """Count a matched identifier and its component words only once."""
+    shared = wanted & actual
+    if any(_HTTP_STATUS.fullmatch(w) for w in wanted - shared):
+        return set()
+    components = {
+        token
+        for word in shared
+        if not word.isalpha()
+        for token in _SPLIT.split(word)
+        if token != word
+    }
+    return shared - components
+
+
 def candidate_limit(query: str, requested: int, *, enabled: bool) -> int:
     """Widen only the provider read, not the model or the returned page."""
     if not enabled or requested >= 80 or not 20 <= len(query) <= 512:
@@ -147,19 +200,21 @@ def alternatives(query: str, rows: list[dict], project: str) -> list[int]:
     """Promote rare concept combinations inside the already authorized pool."""
     if not project or len(rows) < 6 or not 12 <= len(query) <= 512:
         return []
-    wanted = concepts(query)
+    parts = split_parts(query)[:2]
+    normalize = clause_terms if parts else concepts
+    wanted = normalize(query)
     if len(wanted) < 3:
         return []
 
-    clauses = [concepts(part) for part in split_parts(query)[:2]] or [wanted]
+    clauses = [normalize(part) for part in parts] or [wanted]
     matches = {}
     frequency = Counter()
     for pos, row in enumerate(rows[:100]):
         meta = row.get("metadata") or {}
         if (row.get("project") or meta.get("project")) != project:
             continue
-        if any(
-            meta.get(f) or row.get(f)
+        if not _valid_grade(row) or any(
+            _flag(row, f)
             for f in (
                 "possible_conflict",
                 "open_temporal_conflict",
@@ -172,7 +227,7 @@ def alternatives(query: str, rows: list[dict], project: str) -> list[int]:
         if not isinstance(body, str) or not body:
             continue
         passage = _APPENDIX.split(strip_questions(body[:3400]), maxsplit=1)[0]
-        shared = wanted & concepts(passage)
+        shared = wanted & normalize(passage)
         frequency.update(shared)
         matches[pos] = shared
     if len(matches) < 5:
@@ -182,7 +237,7 @@ def alternatives(query: str, rows: list[dict], project: str) -> list[int]:
     for terms in clauses:
         pool = []
         for pos, shared in matches.items():
-            common = terms & shared
+            common = clause_overlap(terms, shared) if parts else terms & shared
             rare = {w for w in common if frequency[w] <= max(2, len(matches) // 4)}
             if len(common) < 2 or not rare or (len(common) == 2 and len(rare) < 2):
                 continue

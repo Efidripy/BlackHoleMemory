@@ -7,6 +7,7 @@ import re
 from collections import Counter
 
 from .retrieval_binding import assertion_matches
+from .retrieval_recall import clause_overlap, clause_terms
 from .retrieval_readings import check_request, check_span, inherit_metric
 from .retrieval_references import references
 from .retrieval_language import (
@@ -39,7 +40,11 @@ def _terms(text: str) -> set[str]:
 
 
 def _facts(row: dict) -> set[str]:
-    return _terms(_SKIP.split(_passage(row)[:4000], maxsplit=1)[0])
+    return _terms(_body(row))
+
+
+def _body(row: dict) -> str:
+    return _SKIP.split(_passage(row)[:4000], maxsplit=1)[0]
 
 
 def _eligible(row: dict, project: str) -> bool:
@@ -206,20 +211,25 @@ def _subjects(part: str) -> set[str]:
 
 def _leaders(parts: list[str], project: str, rows: list[dict]) -> list[list[int]]:
     """One ranking per clause. A common topic alone never distinguishes two parts."""
-    terms = [_terms(part) for part in parts]
+    terms = [clause_terms(part) for part in parts]
     bodies = {
-        i: _facts(row) for i, row in enumerate(rows[:80]) if _eligible(row, project)
+        i: clause_terms(_body(row))
+        for i, row in enumerate(rows[:80])
+        if _eligible(row, project) and not _flag(row, "reviewed_relevance")
     }
     frequency = Counter(term for words in bodies.values() for term in words)
     rankings = []
+    weights = []
     for pos, part in enumerate(parts):
         wanted = terms[pos]
         specific = wanted - set().union(*terms[:pos], *terms[pos + 1 :])
         anchors = _subjects(part)
         scores = {}
         for i, words in bodies.items():
-            shared = wanted & words
-            if not (specific & shared) or not anchors.issubset(words):
+            shared = clause_overlap(wanted, words)
+            if not specific & shared or (
+                anchors and not anchors.issubset(_subjects(_body(rows[i])))
+            ):
                 continue
             sr = _number(rows[i], "semantic_rank") or 1000
             lr = _number(rows[i], "lexical_rank") or 1000
@@ -230,8 +240,24 @@ def _leaders(parts: list[str], project: str, rows: list[dict]) -> list[list[int]
             weight = sum(
                 math.log((len(bodies) + 1) / frequency[w]) for w in sorted(shared)
             )
-            scores[i] = weight + 1.5 / max(sr, 1) + 1.0 / max(lr, 1)
+            scores[i] = weight + 0.5 * len(shared) + 1.5 / max(sr, 1) + 1.0 / max(lr, 1)
         rankings.append(sorted(scores, key=scores.get, reverse=True))
+        weights.append(scores)
+    if len(parts) == 2 and all(rankings) and rankings[0][0] == rankings[1][0]:
+        # A broad overview may lead both lists. A second source is useful
+        # only when it contributes a missing concept specific to its clause.
+        leader = rankings[0][0]
+        options = []
+        for k, group in enumerate(rankings):
+            missing = terms[k] - terms[1 - k] - bodies[leader]
+            for i in group[1:]:
+                if missing & bodies[i]:
+                    options.append((weights[k][i] / weights[k][leader], k, i))
+                    break
+        if options:
+            _, k, i = max(options)
+            rankings[k].remove(i)
+            rankings[k].insert(0, i)
     return rankings
 
 
@@ -337,13 +363,13 @@ def _protect_direct(
 
 def clause_candidate(part: str, row: dict, index: int, project: str) -> bool:
     """A reserved context slot is not evidence that the question is answered."""
-    if index >= 3 or not _eligible(row, project):
+    if index >= 3 or not _eligible(row, project) or _flag(row, "reviewed_relevance"):
         return False
-    facts = _facts(row)
+    body = _body(row)
     anchors = _subjects(part)
-    if not anchors.issubset(facts):
+    if anchors and not anchors.issubset(_subjects(body)):
         return False
-    shared = _terms(part) & facts
+    shared = clause_overlap(clause_terms(part), clause_terms(body))
     sr, lr = _number(row, "semantic_rank"), _number(row, "lexical_rank")
     if not sr or not lr or not (1 <= sr <= 10 and 1 <= lr <= 10):
         return False
