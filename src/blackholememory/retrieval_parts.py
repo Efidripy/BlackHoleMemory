@@ -87,6 +87,49 @@ def _sentences(passage: str):
                 yield sentence
 
 
+_SIZE_QUERY = re.compile(
+    r"\b(?:сколько строк|какого размера|число строк|количество строк|how many lines|what size)\b",
+    re.I,
+)
+_SIZE_VALUE = re.compile(
+    r"\b\d+\s+(?:lines?|строк[аи]?|bytes?|байт\w*|[kmgt]i?b)\b", re.I
+)
+
+
+def release_size(part: str, passage: str) -> bool:
+    """A version in a release lead can scope an adjacent measured assertion."""
+    if not _SIZE_QUERY.search(part) or any(c in part for c in '"«“`'):
+        return False
+    from .retrieval_time import _versions, _VERSION
+
+    wanted = _versions(part.casefold())
+    if len(wanted) != 1:
+        return False
+    subject = _VERSION.sub(" ", part)
+    if any(c.isdigit() for c in subject):
+        return False
+    sentences = list(_sentences(passage[:1400]))[:4]
+    if not sentences or _versions(sentences[0].casefold()) != wanted:
+        return False
+    terms = _concepts(_words(subject)).keys()
+    topics = terms - _GENERIC - {"line", "main", "release"}
+    for sentence in sentences:
+        if set(_versions(sentence.casefold())) - set(wanted):
+            break
+        for clause in re.split(r",\s+", sentence):
+            if not _SIZE_VALUE.search(clause):
+                continue
+            present = _concepts(_words(clause)).keys()
+            overlap = topics & present
+            if "line" in terms and "line" not in present:
+                continue
+            if not (len(overlap) >= 2 or (overlap and "line" in terms)):
+                continue
+            if compare_language(subject, clause).safe:
+                return True
+    return False
+
+
 def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
     """One source must support a clause, including what distinguishes it."""
     terms = [set(_concepts(_words(part))) for part in parts]
@@ -107,6 +150,9 @@ def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
         passage = _passage(record)
         if not passage:
             continue
+        for i, part in enumerate(parts):
+            if release_size(part, passage):
+                covered.add(i)
         for sentence in _sentences(passage):
             present = _concepts(_words(sentence)).keys()
             for index, part in enumerate(parts):

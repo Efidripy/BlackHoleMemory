@@ -23,7 +23,7 @@ _NOUN_ENDINGS = {
 _FAMILIES = (
     ("log logs logging logfile logfiles", "журнал лог логирование", ""),
     ("error errors", "ошибка", "ошибок"),
-    ("failure failures outage outages", "сбой отказ авария", ""),
+    ("failure failures failed outage outages", "сбой отказ авария неудача", ""),
     ("crash crashes crashed", "падение", "упал упала упало падает"),
     ("backup backups", "бэкап бекап", ""),
     (
@@ -171,6 +171,11 @@ _FAMILIES = (
     ("duplicate duplicates", "дубликат", "дубли дублей"),
     ("snapshot snapshots", "снимок", "снимка снимков снимки снимками"),
     ("rotation rotate rotated", "ротация", "ротировать"),
+    ("module modules", "модуль", "модулей"),
+    ("application applications app apps", "приложение", "приложений"),
+    ("line lines", "строка", "строк"),
+    ("main", "", "основной главный главного основном главном"),
+    ("local", "", "локальной локального локальный локальная локальную локальном"),
     ("retention retain retained", "", "сохранили сохраняет сохраняются"),
     (
         "architecture architectural",

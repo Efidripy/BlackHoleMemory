@@ -180,6 +180,38 @@ def _translated_match(query: str, body: str) -> bool:
     return False
 
 
+def _dated_assertion(query: str, memories: list[dict], body: str) -> bool:
+    from .retrieval_time import dated_subject
+
+    titles = [
+        str(_value(row, "raw_title") or row.get("title") or "") for row in memories
+    ]
+    subject = dated_subject(query, titles)
+    if not subject:
+        return False
+    names, quoted = _anchors(subject, _WORD.findall(subject))
+    if not names or quoted or _ADR_QUESTION.search(query):
+        return False
+    for part in _passages(body):
+        if not re.match(
+            r"(?i)^\s*(?:done|decision|decisions|решение|итог|сделано):", part
+        ):
+            continue
+        tokens = _words(part)
+        if not names.issubset(tokens) or not has_answer_focus(subject, part):
+            continue
+        match = compare_language(subject, part)
+        if (
+            match.safe
+            and match.matched >= 3
+            and match.expanded >= 2
+            and match.coverage >= 0.3
+            and len(_concepts(tokens).keys() - _concepts(_words(subject)).keys()) >= 2
+        ):
+            return True
+    return False
+
+
 def supporting_answer(query: str, memories: list[dict], base: dict) -> dict:
     """Promote to weak only with one independently supported, visible record."""
     if (
@@ -239,6 +271,20 @@ def supporting_answer(query: str, memories: list[dict], base: dict) -> dict:
         body = strip_questions(
             str(row.get("content") or row.get("memory") or "")[:16001]
         )
+        if (
+            index == 0
+            and lexical <= 3
+            and score >= 0.55
+            and not signals.get("time_intent")
+            and any(c.isdigit() for c in query)
+            and _dated_assertion(query, memories, body)
+        ):
+            return {
+                **base,
+                "status": "weak",
+                "reason": "supporting_dated_assertion",
+                "signals": {**signals, "supporting_candidate_rank": 1},
+            }
         if (
             index == 0
             and semantic == lexical == 1

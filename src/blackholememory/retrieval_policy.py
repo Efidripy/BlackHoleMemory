@@ -10,7 +10,13 @@ from typing import Any
 
 from .retrieval_scope import resolve_history_scope
 from .retrieval_time import assess_time, rank_temporal
-from .retrieval_parts import assess_parts, rank_parts, split_parts
+from .retrieval_parts import (
+    assess_parts,
+    rank_parts,
+    split_parts,
+    release_size,
+    _passage,
+)
 from .retrieval_evidence import strip_questions
 from .retrieval_language import _concepts, _words
 from .retrieval_history_noise import knowledge_first
@@ -148,7 +154,27 @@ def plan_scope(request: Any):
 def evaluate(request: Any, memories: list[dict]) -> dict:
     base = assess_time(request, memories)
     base = supporting_answer(request.query, memories, base)
-    return assess_parts(request.query, memories, base)
+    result = assess_parts(request.query, memories, base)
+    signals = result.get("signals") or {}
+    parts = signals.get("parts") or {}
+    if (
+        result.get("reason") == "low_query_coverage"
+        and result.get("status") == "none"
+        and signals.get("time_intent") == "comparison"
+        and signals.get("time_evidence")
+        and not signals.get("possible_conflict")
+        and not signals.get("open_temporal_conflict")
+        and parts.get("status") == "complete"
+    ):
+        positions = parts["positions"]
+        # A local factual measurement for each separate release can justify
+        # weak evidence after a model timeout. Broad topical hits cannot.
+        if len(set(positions)) == len(positions) and all(
+            pos <= 3 and release_size(part, _passage(memories[pos - 1]))
+            for part, pos in zip(split_parts(request.query), positions, strict=True)
+        ):
+            result.update(status="weak", reason="release_measurements")
+    return result
 
 
 def order_results(query, records, *, history=False, hydrated=False):

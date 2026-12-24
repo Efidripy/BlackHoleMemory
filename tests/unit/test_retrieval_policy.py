@@ -457,3 +457,16 @@ def test_named_policy_with_digits_needs_an_exact_record():
     assert evaluate(Request(query=query), [other])["reason"] == "missing_named_subjects"
     correct = hit("s", "Политика закрытия очереди Nightwind65 действует 7 дней.")
     assert evaluate(Request(query=query), [correct])["status"] != "none"
+
+
+def test_release_comparison_needs_each_measurement_in_its_own_scope():
+    query = "Сколько строк осталось в лаунчере к выпуску 4.1.0 и сколько строк в модуле приложения к выпуску 4.2.0?"
+    left = hit("left", "Release v4.1.0 shipped. The launcher now has 910 lines.")
+    right = hit("right", "Release v4.2.0 shipped. The app module now has 720 lines.")
+    request = Request(query=query)
+    result = evaluate(request, [left, right])
+    assert result["signals"]["parts"]["positions"] == [1, 2]
+    assert result["signals"]["time_evidence"] and result["status"] == "weak"
+    assert evaluate(request, [left])["reason"] == "incomplete_comparison"
+    right["metadata"]["project"] = "other"
+    assert evaluate(request, [left, right])["status"] == "none"

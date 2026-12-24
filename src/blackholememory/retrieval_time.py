@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from .retrieval_evidence import _tokens, strip_questions
 from .temporal_contract import temporal_timestamp
+from .retrieval_language import _concepts, _words, _GENERIC, _PART
 
 _DATE = re.compile(r"(?<![\w.])(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4})(?!\w|\.\d)")
 _MONTHS = (
@@ -239,6 +240,42 @@ class _Match:
     project: str
 
 
+def dated_subject(query: str, titles: list[str]) -> str | None:
+    """Remove a single day/month only when the leading dated report attests it."""
+    day = re.search(rf"\b(\d{{1,2}}) ({_MONTH})\b", query, re.I)
+    if not day or len(re.findall(r"\d+", query)) != 1 or not titles:
+        return None
+    month = _MONTH_NUMBERS[day[2].casefold()]
+    dates = [
+        stamp
+        for title in titles
+        for stamp in _dates(title[:400])
+        if (stamp.month, stamp.day) == (month, int(day[1]))
+    ]
+    if len(set(dates)) != 1 or _dates(titles[0][:400]) != (dates[0],):
+        return None
+    return query[: day.start()] + query[day.end() :]
+
+
+def _translated_release(intent: TimeIntent, content: str) -> str | None:
+    """Bind translated topics only to the release named in the lead sentence."""
+    if not intent.versions or intent.dates:
+        return None
+    lead = _PART.split(content[:400], maxsplit=1)[0].casefold()
+    versions = _versions(lead)
+    if len(versions) != 1 or versions[0] not in intent.versions:
+        return None
+    # Incidental mentions of other releases must not complete a comparison.
+    topics = _concepts(list(intent.topics)).keys() - _GENERIC
+    for sentence in _PART.split(content[:1400])[:4]:
+        present = _concepts(_words(sentence)).keys()
+        if len(present & topics) >= 2 and not (
+            set(_versions(sentence)) - set(versions)
+        ):
+            return versions[0]
+    return None
+
+
 def _match(
     intent: TimeIntent, record: dict, index: int, hydrated: bool, now: datetime
 ) -> _Match | None:
@@ -262,8 +299,11 @@ def _match(
     title = meta.get("raw_title") or (None if hydrated else record.get("title")) or ""
     text = (str(title)[:400] + " " + content).casefold().replace("ё", "е")
     overlap = _topic_overlap(intent.topics, text)
+    translated = None
     if intent.topics and not overlap:
-        return None
+        translated = _translated_release(intent, content)
+        if not translated:
+            return None
     try:
         start = temporal_timestamp(field("valid_from"))
         end = temporal_timestamp(field("valid_to"))
@@ -284,7 +324,7 @@ def _match(
     basis = "valid_from" if start else "observed_at"
     dates = set(_dates(_NAMED_DAY.sub(_normalize_day, text))) if intent.dates else set()
     tokens = set(_versions(text)) if intent.versions else set()
-    markers = set(intent.versions) & tokens
+    markers = {translated} if translated else set(intent.versions) & tokens
     for target in intent.dates:
         if intent.as_of:
             # A date without a time means end of that UTC day.

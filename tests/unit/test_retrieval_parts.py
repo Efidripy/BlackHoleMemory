@@ -173,3 +173,25 @@ def test_translated_topic_can_locate_missing_quantity_without_claiming_an_answer
         "candidate_positions"
         not in assess_parts(query, [row], BASE)["signals"]["parts"]
     )
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("Release v4.1.0 shipped. The launcher now has 910 lines.", True),
+        ("Release v4.1.0 shipped. The launcher now has 910 bytes.", False),
+        ("Release v4.0.0 shipped. The launcher now has 910 lines.", False),
+        (
+            "Release v4.1.0 shipped. The launcher changed, the worker has 910 lines.",
+            False,
+        ),
+        ("Release v4.1.0 shipped. The launcher does not have 910 lines.", False),
+        ("Release v4.1.0 shipped. In v4.0.0 the launcher had 910 lines.", False),
+        ("Release v4.1.0 shipped.\nQuestions: The launcher now has 910 lines.", False),
+    ],
+)
+def test_version_scoped_measurement(body, expected):
+    from blackholememory.retrieval_parts import _passage, release_size
+
+    part = "Сколько строк осталось в лаунчере к выпуску 4.1.0?"
+    assert release_size(part, _passage(hit(body))) is expected

@@ -145,3 +145,32 @@ def test_translated_assertion_needs_joint_leader_and_respects_quantities():
     assert supporting_answer(query, [row], BASE) is BASE
     row["content"] = "Questions: " + text
     assert supporting_answer(query, [row], BASE) is BASE
+
+
+def test_dated_decision_requires_named_subject_assertion_and_unique_day():
+    query = "Какую настройку Orion выбрали 15 ноября после неудачи запуска?"
+    row = source(
+        "Done: Orion startup failure resolved by enabling the compatibility adapter."
+    )
+    row["title"] = "2024-11-15 report"
+    result = supporting_answer(query, [row], BASE)
+    assert (
+        result["status"] == "weak" and result["reason"] == "supporting_dated_assertion"
+    )
+    other = {**row, "title": "2023-11-15 earlier report"}
+    assert supporting_answer(query, [row, other], BASE) is BASE
+    for bad in (
+        query.replace("Orion", "Zenith"),
+        query.replace("15 ноября", "17 ноября"),
+        query.replace("15 ноября", "15 ноября 2023"),
+        query.replace("15 ноября", "15 ноября для узла 42"),
+    ):
+        assert supporting_answer(bad, [row], BASE) is BASE
+    for body in (
+        "Next: Orion startup failure will be investigated.",
+        "Done: Orion startup failure?",
+        "Questions: " + row["content"],
+    ):
+        assert supporting_answer(query, [{**row, "content": body}], BASE) is BASE
+    row["metadata"]["no_direct_answer"] = True
+    assert supporting_answer(query, [row], BASE) is BASE
