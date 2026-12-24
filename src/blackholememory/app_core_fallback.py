@@ -27,6 +27,7 @@ from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
 from .retrieval_policy import lookup_parts, merge_parts, order_results
 from .retrieval_trace import rank_receipt, source_positions
+from .retrieval_recall import candidate_limit, reserve_paraphrases, shortlist
 from .retrieval_contours import _TimedRetrievalContour, _federated_contour_trace
 from .retrieval_clauses import reserve_candidates, restore_complements
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
@@ -841,6 +842,10 @@ async def federated_search(
             _LOGGER.warning("Federated embedding preparation failed (%s)", type(exc).__name__)
             raise
 
+    local_limit = candidate_limit(
+        query, candidate_count, enabled=include_rerank and not temporal_filter_requested
+        and not typed_filter_requested and not os.getenv("BHM_SEARCH_CANDIDATE_POOL"),
+    )
     local_task = asyncio.create_task(
         _run_timed_retrieval_contour(
             "local_vector",
@@ -848,7 +853,7 @@ async def federated_search(
             query=vector_text,
             project_name=project_name,
             context_origin=app_core_hit._VECTOR_CONTEXT_LOCAL,
-            limit=candidate_count,
+            limit=local_limit,
             candidate_filters=candidate_filters,
             query_embedding=query_embedding,
         )
@@ -934,7 +939,13 @@ async def federated_search(
 
     # Deduplication compares content. A revoked, stale point must not displace
     # a different live ID whose projected text happened to be identical.
-    filtered = app_core_hit.merge_and_sort_hits(await hydrate(candidates), [], by_source=True)
+    hydrated = await hydrate(candidates)
+    filtered = app_core_hit.merge_and_sort_hits(hydrated, [], by_source=True)
+    eligible = source_positions(filtered)
+    if local_limit > candidate_count and len(local_hits) > candidate_count:
+        retained = set(source_positions([*local_hits[:candidate_count], *exact_hits, *alias_hits, *global_hits]))
+        filtered = shortlist(query, project_name, filtered, retained)
+    selected = source_positions(filtered)
     if include_graph_expansion and filtered:
         expanded = await app_core_hit._augment_hits_with_graph_expansion(filtered, project_name, now)
         if expanded is not filtered:
@@ -959,9 +970,10 @@ async def federated_search(
         metadata = hit["metadata"]
         titles[metadata["source_id"]] = metadata.pop("raw_title", None)
     ranked_hits = protect_joint_leader(length_normalized(app_core_hit._rank_hybrid_vector_hits(query, filtered)))
-    stages = {"hybrid": source_positions(ranked_hits)}
+    stages = {"hybrid": source_positions(ranked_hits), "eligible": eligible, "selected": selected}
     if include_rerank and not temporal_filter_requested:
         ranked_hits = reserve_candidates(query, project_name, ranked_hits)
+        ranked_hits = reserve_paraphrases(query, project_name, ranked_hits)
     stages["model_input"] = source_positions(ranked_hits)
     rerank_trace = {}
     clause_trace = []
@@ -1012,6 +1024,8 @@ async def federated_search(
         exact_enabled=exact_task is not None, rerank=rerank_trace,
     )
     if include_rerank:
+        trace["candidate_flow"] = dict(authorized=len(hydrated), unique=len(eligible), shortlisted=len(selected),
+                                       hybrid=len(stages["hybrid"]), merged=len(stages["merged"]))
         trace["source_ranks"] = rank_receipt(page, stages, batches)
         trace["clause_searches"] = clause_trace
     return FederatedSearchOutcome(

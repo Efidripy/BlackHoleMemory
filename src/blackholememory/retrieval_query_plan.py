@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 from .retrieval_trace import (
     _bounded_count,
     _bounded_duration_ms,
+    _candidate_stage,
     _clause_stage,
     _contour_timing_stage,
     _rank_stage,
@@ -72,6 +73,8 @@ def build_retrieval_query_plan(
     ]
     if timing_stage := _contour_timing_stage(contour_trace):
         stages.append(timing_stage)
+    if flow := _candidate_stage(contour_trace):
+        stages.append(flow)
     if ranks := _rank_stage(contour_trace, returned):
         stages.append(ranks)
     if clauses := _clause_stage(contour_trace):

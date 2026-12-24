@@ -328,3 +328,58 @@ def test_abbreviated_results_still_require_the_exact_source_text():
         {"part": 1, "position": 2, "start": 0, "end": len(FIRST)}
     ]
     assert assess_parts(QUERY, [], BASE)["signals"]["part_evidence"] == []
+
+
+@pytest.mark.parametrize("label", ["Checks", "Проверки", "Validation"])
+def test_completed_checks_keep_local_offsets_and_ignore_following_todos(label):
+    query = "Сколько тестов прошло у Atlas? How many tests passed for Beacon?"
+    first = "Atlas tests 17 passed"
+    second = "Beacon tests 22 passed."
+    text = f"Next: run tests.\r\n{label}: {first}; {second}\nOther tests 11 passed."
+    signals = assess_parts(query, [hit(text)], BASE)["signals"]
+    assert signals["parts"]["positions"] == [1, 1]
+    assert [text[c["start"] : c["end"]] for c in signals["part_evidence"]] == [
+        first,
+        second,
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Checks: Atlas tests should pass.",
+        "Checks: Atlas tests expected 17 passed.",
+        "Checks: Atlas tests 17 passed if enabled.",
+        "Checks: Atlas tests 17 failed.",
+        "Checks: Atlas tests, Beacon tests 17 passed.",
+        "Checks: Atlas tests; Beacon tests 17 passed.",
+        "Checks: Atlas tests 17 passed?",
+        "Checks: Atlas tests pending.\nAtlas tests 17 passed.",
+        "Проверки: Планируется 17 тестов Atlas.",
+        "Next: Atlas tests 17 passed.",
+    ],
+)
+def test_non_results_do_not_confirm_a_count(line):
+    query = "Сколько тестов прошло у Atlas? Где журналы Orion?"
+    assert not assess_parts(query, [hit(line)], BASE)["signals"]["part_evidence"]
+
+
+def test_clipped_checkpoint_subject_yields_to_the_complete_fact():
+    sentence = "The Atlas service stores logs in the secure maintenance directory."
+    text = "2024-01-01 Example: " + sentence[:44] + "\r\ndone: " + sentence
+    result = assess_parts(
+        "Where are Atlas service logs stored? Where is Orion?", [hit(text)], BASE
+    )
+    span = result["signals"]["part_evidence"][0]
+    assert text[span["start"] : span["end"]] == "done: " + sentence
+
+
+def test_bilingual_technical_terms_require_the_right_named_subject():
+    query = "Где хранится отчет об истории Vega? Где манифест пакета Nova?"
+    rows = [
+        hit("Vega history report stored on disk."),
+        hit("Nova package manifest in root."),
+    ]
+    assert assess_parts(query, rows, BASE)["signals"]["parts"]["positions"] == [1, 2]
+    rows[1] = hit("Atlas package manifest in root.")
+    assert assess_parts(query, rows, BASE)["signals"]["parts"]["positions"] == [1, None]

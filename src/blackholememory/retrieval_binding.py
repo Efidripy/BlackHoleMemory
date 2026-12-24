@@ -29,8 +29,20 @@ _PLAN = re.compile(
 _OLD = re.compile(r"\b(?:previously|formerly|used to|раньше|ранее|прежн\w*)\b", re.I)
 _CURRENT = re.compile(r"\b(?:now|currently|current|сейчас|теперь|текущ\w*)\b", re.I)
 _ALTERNATIVE = re.compile(r"\b(?:or|или|либо)\b", re.I)
+_TEST_COUNT = re.compile(
+    r"\b(?:how many|сколько)\s+(?:\w+\s+){0,2}(?:tests?|тест\w*|проверок)\b", re.I
+)
+_PASS_QUERY = re.compile(r"\b(?:passed|прошл[оаи]|пройден\w*)\b", re.I)
+_PASS_COUNT = re.compile(
+    r"(?<![\w./-])\d+(?:/\d+)?\s+(?:(?:tests?|checks?|тест\w*|провер\w*)\s+)?"
+    r"(?:passed|pass|прошл[оаи]|пройден\w*)\b|"
+    r"\b(?:passed|прошл[оаи]|пройден\w*)\s*[:=]?\s*\d+\b(?![./]\d)",
+    re.I,
+)
 _DURATION = re.compile(r"\b(?:тайм-?аут\w*|timeouts?|how long|сколько времени)\b", re.I)
-_TIMEOUT = re.compile(r"\b(?:тайм-?аут\w*|timeouts?|время ожидания|предел ожидания)\b", re.I)
+_TIMEOUT = re.compile(
+    r"\b(?:тайм-?аут\w*|timeouts?|время ожидания|предел ожидания)\b", re.I
+)
 _SIZE = re.compile(r"\b(?:размер\w*|объ[её]м\w*|size|capacity|bytes?|байт\w*)\b", re.I)
 _PORT = re.compile(r"\b(?:port|порт[ауе]?)\b", re.I)
 _NUMBER = r"(?<![\w.+/-])\d+(?:[.,]\d+)?"
@@ -100,6 +112,7 @@ def assertion_matches(part: str, sentence: str) -> bool:
     topics = _concepts(_words(part)).keys() & _concepts(_words(sentence)).keys()
     topics -= names | condition
     negative = bool(_NEGATIVE.intersection(_words(part)))
+    passed_count = _TEST_COUNT.search(part) and _PASS_QUERY.search(part)
     for clause in _BREAK.split(sentence):
         tokens = list(map(_literal, _WORD.findall(clause)))
         if not tokens or not names.issubset(tokens):
@@ -117,6 +130,10 @@ def assertion_matches(part: str, sentence: str) -> bool:
         if _PLAN.search(clause) and not _PLAN.search(part):
             continue
         if _OLD.search(clause) and _CURRENT.search(part):
+            continue
+        if passed_count and (
+            len(_PASS_COUNT.findall(clause)) != 1 or _ALTERNATIVE.search(clause)
+        ):
             continue
         if measurement:
             # A duration can describe uptime or a delay beside another service's

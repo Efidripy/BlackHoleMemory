@@ -88,3 +88,18 @@ def test_preserves_local_evidence(part, sentence):
 )
 def test_rejects_misattribution(part, sentence):
     assert not assertion_matches(part, sentence)
+
+
+@pytest.mark.parametrize(
+    "sentence,expected",
+    [
+        ("Atlas tests 11 passed.", True),
+        ("Atlas tests passed: 11.", True),
+        ("Atlas tests passed, Beacon tests 11 passed.", False),
+        ("Atlas tests 11 passed or 16 passed.", False),
+        ("Atlas tests passed in release 11.", False),
+        ("Atlas tests 11 failed.", False),
+    ],
+)
+def test_pass_count_is_local_to_the_subject(sentence, expected):
+    assert assertion_matches("How many tests passed for Atlas?", sentence) is expected

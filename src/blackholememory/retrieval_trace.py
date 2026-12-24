@@ -11,7 +11,7 @@ _RERANK_REASONS = frozenset({
     "provider_timeout", "provider_error", "cancelled", "disabled", "confident_head",
     "http_error", "transport_error", "invalid_response", "truncated_response", "model_mismatch", "missing_identifier",
 })
-_RANK_STAGES = ("hybrid", "model_input", "reranked", "filtered", "merged")
+_RANK_STAGES = ("eligible", "selected", "hybrid", "model_input", "reranked", "filtered", "merged")
 
 
 def source_positions(hits: Iterable[Mapping[str, Any]]) -> dict[str, int]:
@@ -21,7 +21,7 @@ def source_positions(hits: Iterable[Mapping[str, Any]]) -> dict[str, int]:
         if rank > 1000:
             break
         meta = hit.get("metadata") or {}
-        key = meta.get("source_id") or hit.get("id")
+        key = meta.get("source_id") or hit.get("source_id") or hit.get("id")
         if isinstance(key, str) and key:
             positions.setdefault(key, rank)
     return positions
@@ -32,9 +32,9 @@ def rank_receipt(page: list[dict], stages: dict, batches: dict) -> list[dict]:
     clauses = [source_positions(rows) for rows in list(batches.values())[:2]]
     receipt = []
     for item in page[:200]:
-        key = (item.get("metadata") or {}).get("source_id") or item.get("id")
+        key = (item.get("metadata") or {}).get("source_id") or item.get("source_id") or item.get("id")
         receipt.append({
-            **{name: stages[name].get(key) for name in _RANK_STAGES},
+            **{name: stages.get(name, {}).get(key) for name in _RANK_STAGES},
             "clauses": [ranks.get(key) for ranks in clauses],
         })
     return receipt
@@ -59,6 +59,21 @@ def _rank_stage(trace: Mapping[str, Any] | None, count: int) -> dict | None:
             "clauses": [rank(n) for n in row["clauses"][:2]],
         })
     return {"name": "source_ranks", "rows": safe}
+
+
+def _candidate_stage(trace):
+    """Expose counts after authority checks only. Never reflect provider payloads."""
+    if not isinstance(trace, Mapping) or trace.get("schema_version") != "bhm.retrieval-contour-trace.v1":
+        return None
+    data = trace.get("candidate_flow")
+    if not isinstance(data, Mapping):
+        return None
+    keys = ("authorized", "unique", "shortlisted", "hybrid", "merged")
+    if not all(type(data.get(k)) is int and 0 <= data[k] <= 1000 for k in keys):
+        return None
+    if not data["authorized"] >= data["unique"] >= data["shortlisted"]:
+        return None
+    return {"name": "candidate_flow", **{k: data[k] for k in keys}}
 
 
 def _clause_stage(trace):

@@ -15,9 +15,10 @@ from typing import Any
 import httpx
 
 from .rerank_parsing import _parse_listwise, _parse_listwise3
+from .rerank_passages import focused_passage
+from .retrieval_evidence import _tokens
 from .rerank_cache import Grades, ScoreCache, score_key
 from .retrieval_budget import record_rerank_outcome
-from .retrieval_evidence import strip_questions
 from .paid_llm import auth_headers, chat_endpoint, local_chat_kwargs, outbound, record_call, rerank_uses_paid
 
 
@@ -26,6 +27,8 @@ _MAX_TOKENS = 25
 _LISTWISE_MAX_TOKENS = 120
 _LISTWISE3_MAX_TOKENS = 300
 _LISTWISE_PROMPT_LIMIT = 12000
+_LISTWISE3_BLOCK_BUDGET = 11_000
+_LISTWISE3_PASSAGE_LIMIT = 420
 _CACHE = ScoreCache()
 
 
@@ -245,12 +248,8 @@ def _response_text(payload: Mapping[str, Any]) -> str:
 def _format_candidate_blocks(
     selected: Sequence[Mapping[str, Any]],
     format_block: Any,
-    collapse_whitespace: bool = False,
 ) -> list[str]:
-    raw_contents = [
-        " ".join(strip_questions(_hit_content(hit)).split()) if collapse_whitespace else _hit_content(hit)
-        for hit in selected
-    ]
+    raw_contents = [_hit_content(hit) for hit in selected]
     initial_contents = [content[:_CONTENT_LIMIT] for content in raw_contents]
     blocks = [
         format_block(index, hit, content)
@@ -286,16 +285,21 @@ def _listwise_candidate_text(selected: Sequence[Mapping[str, Any]]) -> list[str]
     return _format_candidate_blocks(
         selected,
         lambda idx, hit, content: f"{idx}. Заголовок: {_hit_title(hit)}\nТекст: {content}",
-        collapse_whitespace=False,
     )
 
 
-def _listwise3_candidate_text(selected: Sequence[Mapping[str, Any]]) -> list[str]:
-    return _format_candidate_blocks(
-        selected,
-        lambda idx, hit, content: f'<candidate id="{idx}" title="{_hit_title(hit)}">{content}</candidate>',
-        collapse_whitespace=True,
-    )
+def _listwise3_candidate_text(selected: Sequence[Mapping[str, Any]], query: str = "") -> list[str]:
+    terms = _tokens(query[:512])
+    blocks = []
+    # The supported shortlist has at most 30 candidates. Include markup,
+    # separators and title in each candidate's allowance.
+    allowance = _LISTWISE3_BLOCK_BUDGET // max(1, len(selected))
+    closing = "</candidate>"
+    for index, hit in enumerate(selected, 1):
+        opening = f'<candidate id="{index}" title="{_hit_title(hit)[:160]}">'
+        limit = min(_LISTWISE3_PASSAGE_LIMIT, allowance - len(opening) - len(closing) - 1)
+        blocks.append(opening + focused_passage(_hit_content(hit), terms, limit) + closing)
+    return blocks
 
 
 async def _recorded_post(
@@ -373,7 +377,7 @@ async def _request_listwise3(
     selected: Sequence[Mapping[str, Any]],
     timeout_s: float,
 ) -> tuple[list[int], list[int], list[int]]:
-    blocks = _listwise3_candidate_text(selected)
+    blocks = _listwise3_candidate_text(selected, query)
     user_prompt = outbound(f"Вопрос: {query}\n" + "\n".join(blocks))
     response = await _recorded_post(
         client,
@@ -480,6 +484,7 @@ async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[s
     if config is None or not hits:
         record_rerank_outcome("disabled", "disabled")
         return hits if isinstance(hits, list) else list(hits)
+    query = query.strip()  # The cache and the actual model request must see the same question.
     if _confident_head(hits) and not _needs_evidence_review(query, hits):
         record_rerank_outcome("skipped", "confident_head")
         return hits if isinstance(hits, list) else list(hits)

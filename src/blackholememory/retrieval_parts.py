@@ -13,7 +13,7 @@ from .retrieval_language import (
     has_answer_focus,
 )
 from .retrieval_evidence import strip_questions
-from .retrieval_binding import assertion_matches
+from .retrieval_binding import _BREAK, assertion_matches
 from .retrieval_supporting import (
     _APPENDIX as _SEARCH_TERMS,
     _HEADER,
@@ -108,6 +108,33 @@ _FUTURE = re.compile(
 _FACT_LABEL = re.compile(
     r"(?i)^\s*(?:done|decisions?|facts?|results?|сделано|решени[ея]|итог|факт|результат):"
 )
+_CHECK_LABEL = re.compile(r"(?i)^\s*(?:checks|validation|проверки)\s*:\s*")
+_OUTCOME = re.compile(
+    r"(?i)\b(?:passed|failed|pass|fail|verified|validated|observed|measured|"
+    r"пройдены?|прошл[аио]|провален[аы]?|подтвержден[оаы]?|измерен[оаы]?|"
+    r"ok\s*=\s*(?:true|false)|\d+\s*/\s*\d+|\d+(?:[.,]\d+)?\s*(?:ms|мс))\b"
+)
+_UNVERIFIED = re.compile(
+    r"(?i)\b(?:if|unless|expect(?:ed|ing)?|target|pending|scheduled|must|"
+    r"next|todo|not|never|would|may|could|or|если|не|либо|или|ожида\w*|"
+    r"долж\w*|план\w*|цель|проверить|запустить)\b"
+)
+_FOLLOWING_FACT = re.compile(r"(?i)\r?\n[ \t]*(?:done|сделано):[ \t]*")
+
+
+def _truncated_lead(passage: str, end: int, text: str) -> bool:
+    """Some checkpoints repeat a clipped subject line as a complete fact."""
+    label = _FOLLOWING_FACT.match(passage, end)
+    if not label:
+        return False
+    body = passage[label.end() : label.end() + 1600].split("\n", 1)[0].strip()
+    prefix = text.strip()
+    start = prefix.find(body[:32])
+    return (
+        start >= 0
+        and len(body) > len(prefix) - start >= 32
+        and body.startswith(prefix[start:])
+    )
 
 
 def _sentences(passage: str):
@@ -115,14 +142,23 @@ def _sentences(passage: str):
     skip_section = False
     for line in re.finditer(r"[^\n]+", passage):
         text = line[0]
-        if _NON_FACT.match(text):
+        if line.start() == 0 and _truncated_lead(passage, line.end(), text):
+            continue
+        checks = _CHECK_LABEL.match(text)
+        if checks:
+            # Only the labeled line can report results. A following unlabeled
+            # checklist is still untrusted, even after a successful run.
+            skip_section = True
+            if _UNVERIFIED.search(text) or _FUTURE.search(text):
+                continue
+        elif _NON_FACT.match(text):
             skip_section = True
             continue
         if _FACT_LABEL.match(text) or re.match(r"^\s*#{1,6}\s", text):
             skip_section = False
-        if skip_section or _HEADER.match(text) or len(text) > 1600:
+        if (skip_section and not checks) or _HEADER.match(text) or len(text) > 1600:
             continue
-        start = 0
+        start = checks.end() if checks else 0
         for boundary in _PART.finditer(text + "\n"):
             end = boundary.start() + (boundary[0][0] in ".!")
             raw = text[start:end]
@@ -138,6 +174,10 @@ def _sentences(passage: str):
                 or _HEADER.match(sentence)
                 or _NON_FACT.match(sentence)
                 or _FUTURE.search(sentence)
+                or (
+                    checks
+                    and (not _OUTCOME.search(sentence) or _BREAK.search(sentence))
+                )
             ):
                 continue
             yield offset, offset + len(sentence)
