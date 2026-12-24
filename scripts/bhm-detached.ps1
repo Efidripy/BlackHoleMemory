@@ -19,8 +19,17 @@ cwd, stdout, stderr, *command = sys.argv[1:]
 def log(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.stat().st_size >= 5 * 1024 * 1024:
-        path.replace(str(path) + '.1')
+    try:
+        if path.stat().st_size >= 5 * 1024 * 1024:
+            path.replace(str(path) + '.1')
+    except FileNotFoundError:
+        pass  # First start or another launcher already rotated the file.
+    except PermissionError as exc:
+        if getattr(exc, 'winerror', None) != 32:
+            raise
+        # A Windows reader can deny rename even when append is allowed.
+        # Preserve its log and retry rotation at the next launch.
+        print('BHM log rotation deferred (sharing violation)', file=sys.stderr)
     return path.open('ab')
 
 with log(stdout) as out, log(stderr) as err:
