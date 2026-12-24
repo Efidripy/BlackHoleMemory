@@ -30,6 +30,7 @@ _OLD = re.compile(r"\b(?:previously|formerly|used to|раньше|ранее|п�
 _CURRENT = re.compile(r"\b(?:now|currently|current|сейчас|теперь|текущ\w*)\b", re.I)
 _ALTERNATIVE = re.compile(r"\b(?:or|или|либо)\b", re.I)
 _DURATION = re.compile(r"\b(?:тайм-?аут\w*|timeouts?|how long|сколько времени)\b", re.I)
+_TIMEOUT = re.compile(r"\b(?:тайм-?аут\w*|timeouts?|время ожидания|предел ожидания)\b", re.I)
 _SIZE = re.compile(r"\b(?:размер\w*|объ[её]м\w*|size|capacity|bytes?|байт\w*)\b", re.I)
 _PORT = re.compile(r"\b(?:port|порт[ауе]?)\b", re.I)
 _NUMBER = r"(?<![\w.+/-])\d+(?:[.,]\d+)?"
@@ -83,7 +84,7 @@ def assertion_matches(part: str, sentence: str) -> bool:
     relation, condition = _condition(part)
     source_relation, source_condition = _condition(sentence)
     if relation and (
-        relation != source_relation or (condition and not condition & source_condition)
+        relation != source_relation or not condition.issubset(source_condition)
     ):
         return False
     if measurement and source_relation in {"if", "unless"} and not relation:
@@ -118,6 +119,10 @@ def assertion_matches(part: str, sentence: str) -> bool:
         if _OLD.search(clause) and _CURRENT.search(part):
             continue
         if measurement:
+            # A duration can describe uptime or a delay beside another service's
+            # timeout. Require the requested metric in the same assertion.
+            if _TIMEOUT.search(part) and not _TIMEOUT.search(clause):
+                continue
             values = measurement.findall(clause)
             if len(values) != 1 or _ALTERNATIVE.search(clause):
                 continue

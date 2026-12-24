@@ -143,3 +143,30 @@ def test_russian_descriptors_and_option_prefixes_preserve_the_subject(subject, t
 @pytest.mark.parametrize("subject", ["Redis-Lite", "Redis-42", "Redis-Восток", "«Redis-сервис»"])
 def test_literal_compounds_still_require_the_complete_name(subject):
     assert missing_subjects(f"Где настройки {subject}?", [hit("x", "Redis service.")])
+
+
+@pytest.mark.parametrize(
+    ("condition", "text"),
+    [
+        ("", "Atlas-17 gateway is offline for 8s, Beacon timeout is 30s."),
+        (" after database restart", "After database failure, Atlas-17 gateway timeout is 8s."),
+    ],
+)
+def test_local_evidence_binds_the_metric_and_the_whole_condition(condition, text):
+    query = f"What is the timeout for Atlas-17 gateway{condition}?"
+    assert not local_evidence(query, [hit("x", text)])
+    prefix = "After database restart, " if condition else ""
+    assert local_evidence(query, [hit("x", prefix + "Atlas-17 gateway timeout is 8s.")])
+
+
+def test_compact_keeps_two_supported_clauses_in_one_record():
+    query = "Where are Orion logs? How to restart Atlas?"
+    text = "Orion logs are stored on disk. Restart Atlas with the launcher."
+    rows = [hit("x", text)]
+    decision = assess_parts(query, rows, {"status": "weak"})
+    assert decision["signals"]["parts"]["positions"] == [1, 1]
+    raw = {"query": query, "memories": rows, "answerability": decision}
+    item = compact_search_response(raw, snippet_chars=len(text))["memories"][0]
+    assert item["snippet"] == text and not item["has_more"]
+    short = compact_search_response(raw, snippet_chars=32)["memories"][0]
+    assert short["snippet"] == "Orion logs are stored on disk." and short["has_more"]

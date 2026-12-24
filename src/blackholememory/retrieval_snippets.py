@@ -47,6 +47,7 @@ def _snippet(content: str, query: str, limit: int) -> tuple[str, bool]:
 
 def evidence_snippet(content: str, query: str, limit: int, refs: list, position: int) -> tuple[str, bool]:
     """Offsets refer to the unmodified full record, not the compact snippet."""
+    ranges = []
     for ref in refs[:6]:
         if not isinstance(ref, Mapping) or ref.get("position") != position:
             continue
@@ -54,5 +55,11 @@ def evidence_snippet(content: str, query: str, limit: int, refs: list, position:
         if type(start) is not int or type(end) is not int or not isinstance(content, str):
             continue
         if 0 <= start < end <= len(content) and end - start <= limit:
-            return content[start:end], start > 0 or end < len(content)
-    return _snippet(content, query, limit)
+            ranges.append((start, end))
+    if not ranges:
+        return _snippet(content, query, limit)
+    start, end = ranges[0]
+    for left, right in ranges[1:]:
+        if max(end, right) - min(start, left) <= limit:
+            start, end = min(start, left), max(end, right)
+    return content[start:end], start > 0 or end < len(content)
