@@ -18,9 +18,6 @@ _REF = re.compile(
     r"[a-z]{0,2}(?:-[a-z][a-z0-9]{0,31}){0,4}(?![\w+-]|\.\w)",
     re.I,
 )
-_APPENDIX = re.compile(
-    r"(?im)^[ \t]*(?:questions|вопросы|синонимы|synonyms|keywords|ключевые слова|aliases|tags|теги)\s*:"
-)
 _TASK_TITLE = re.compile(
     r"(?im)^[ \t]*(?:title|(?:conversation_notes:[ \t]+)?task_id):[ \t]+(?:task[ \t]+)?"
     r"([a-z]{2,12}-\d{1,8}(?:\.\d{1,6}){0,3}[a-z]?)"
@@ -124,8 +121,12 @@ class ReferenceReader:
     """Optional read capability of the SQLite repository."""
 
     def find_title_references(self, project: str, wanted: tuple[str, ...]) -> list[str]:
+        groups = self._title_matches(project, wanted)
+        return list(dict.fromkeys(mid for group in groups.values() for mid in group))
+
+    def _title_matches(self, project, wanted):
         if not project or not 1 <= len(wanted) <= 4:
-            return []
+            return {}
         # Bound the inner query before applying substring tests. No revision
         # bodies, projected payloads, unindexed fallback, or schema changes.
         forms = {key: _slug_forms(key) for key in wanted}
@@ -171,8 +172,46 @@ class ReferenceReader:
                             matches[key].append(mid)
         except sqlite3.OperationalError as exc:
             _LOG.warning("Optional title lookup unavailable (%s)", type(exc).__name__)
+            return {}
+        return matches
+
+
+def _current_matches(repo, project, tokens):
+    """Share one bounded current-revision scan across missing subjects."""
+    from .sqlite_exact_search import (
+        _MAX_ACTIVE,
+        _MAX_MATCHES,
+        _lookup_deadline,
+        _lookup_ids,
+    )
+
+    if len(tokens) == 1:
+        return _lookup_ids(repo, project, tokens[0])
+    with closing(repo._read_connection()) as db:
+        db.set_progress_handler(_lookup_deadline(), 1000)
+        db.execute("PRAGMA busy_timeout=100")
+        count = db.execute(
+            "SELECT count(*) FROM (SELECT 1 FROM memories "
+            "WHERE project=? AND lifecycle='active' LIMIT ?)",
+            (project, _MAX_ACTIVE + 1),
+        ).fetchone()[0]
+        if count > _MAX_ACTIVE:
             return []
-        return list(dict.fromkeys(mid for group in matches.values() for mid in group))
+        # Return only IDs and per-key match flags. One common reference
+        # cannot consume the allowance of its rarer counterpart.
+        flags = ", ".join("instr(lower(substr(r.content,1,6000)),?)" for _ in tokens)
+        rows = db.execute(
+            f"SELECT m.memory_id, {flags} FROM memories m JOIN memory_revisions r "
+            "ON r.revision_id=m.current_revision_id AND r.memory_id=m.memory_id "
+            "WHERE m.project=? AND m.lifecycle='active'",
+            (*tokens, project),
+        )
+        groups = [[] for _ in tokens]
+        for mid, *matches in rows:
+            for group, matched in zip(groups, matches, strict=True):
+                if matched and len(group) <= _MAX_MATCHES:
+                    group.append(mid)
+        return [mid for group in groups if len(group) <= _MAX_MATCHES for mid in group]
 
 
 def title_candidates(service, project, wanted, present):
@@ -180,18 +219,20 @@ def title_candidates(service, project, wanted, present):
     lookup = getattr(repo, "find_title_references", None)
     if not callable(lookup) or not project or not 1 <= len(wanted) <= 4:
         return []
-    ids = list(lookup(project, wanted))
-    commits = [key for key in wanted if _REVISION.fullmatch(key)]
-    # A decision number may occur only in the body of the current revision.
-    # Reuse the same bounded lookup as Git references, never older revisions.
-    token = commits[0] if len(commits) == 1 else None
-    if not ids and len(wanted) == 1 and _REF.fullmatch(wanted[0]):
-        token = wanted[0]
-    if token and callable(getattr(repo, "_read_connection", None)):
-        from .sqlite_exact_search import _lookup_ids
-
+    if isinstance(repo, ReferenceReader):
+        groups = repo._title_matches(project, wanted)
+        ids = [mid for group in groups.values() for mid in group]
+    else:
+        ids = list(lookup(project, wanted))
+        groups = {wanted[0]: ids} if len(wanted) == 1 else {}
+    tokens = [
+        key
+        for key in wanted
+        if _REVISION.fullmatch(key) or (_REF.fullmatch(key) and not groups.get(key))
+    ]
+    if tokens and callable(getattr(repo, "_read_connection", None)):
         try:
-            ids.extend(_lookup_ids(repo, project, token))
+            ids.extend(_current_matches(repo, project, tokens))
         except sqlite3.OperationalError as exc:
             _LOG.warning(
                 "Optional revision lookup unavailable (%s)", type(exc).__name__
@@ -212,23 +253,54 @@ def title_candidates(service, project, wanted, present):
     ]
 
 
+def _multiple_references(wanted):
+    return sum(bool(_REF.fullmatch(k) or _REVISION.fullmatch(k)) for k in wanted) >= 2
+
+
+def reserve_reference_pairs(query, project, rows):
+    """Reconsider exact subjects after unscored clause candidates arrive."""
+    wanted = lookup_keys(query, query=True) if len(query) <= 512 else ()
+    if not _multiple_references(wanted):
+        return rows
+    return _reserve(query, project, rows, [], wanted)
+
+
 def reserve_references(query, project, rows, additions):
     """Expose each distinct subject to the same full-query scoring call."""
     wanted = lookup_keys(query, query=True) if len(query) <= 512 else ()
-    if not 1 <= len(wanted) <= 4:
+    return _reserve(query, project, rows, additions, wanted)
+
+
+def _reserve(query, project, rows, additions, wanted):
+    if not project or not 1 <= len(wanted) <= 4:
         return rows
-    from .retrieval_recall import concepts
+    from .retrieval_recall import clause_terms, concepts
     from .retrieval_counters import counter_request
-    from .retrieval_parts import split_parts
+    from .retrieval_parts import _passage, split_parts
     from .retrieval_readings import check_span
 
     slots, pools = [], {key: [] for key in wanted}
     topics = concepts(query) - set(wanted)
-    numeric = counter_request(query) and not split_parts(query)
+    parts = split_parts(query)
+    numeric = counter_request(query) and not parts
+    focus = {key: set() for key in wanted}
+    paired = _multiple_references(wanted)
+    if paired:
+        for part in parts:
+            for key in set(lookup_keys(part, query=True)) & pools.keys():
+                focus[key].update(clause_terms(part) - pools.keys())
     combined = rows + additions
+    seen = set()
     for i, row in enumerate(combined):
         meta = row.get("metadata") or {}
-        if (row.get("project") or meta.get("project")) != project:
+        identity = meta.get("source_id") or row.get("id")
+        if identity:
+            if identity in seen:
+                continue
+            seen.add(identity)
+        if (row.get("project") or meta.get("project")) != project or (
+            meta.get("project") and meta["project"] != project
+        ):
             continue
         if (
             any(
@@ -238,6 +310,7 @@ def reserve_references(query, project, rows, additions):
                     "no_direct_answer",
                     "possible_conflict",
                     "open_temporal_conflict",
+                    "time_evidence",
                 )
             )
             or meta.get("llm_rerank_score") is not None
@@ -245,27 +318,48 @@ def reserve_references(query, project, rows, additions):
         ):
             continue
         slots.append(i)
-        text = str(row.get("content") or row.get("memory") or "")[:6000]
-        body = _APPENDIX.split(text, maxsplit=1)[0]
-        found = set(lookup_keys(body)) & set(wanted)
+        body = _passage(row)
+        if len(body) > 6000:
+            # A clipped token must not turn a longer suffix into a match.
+            body = re.sub(r"(?<!\S)\S+\Z", "", body[:6000])
+        found = set(lookup_keys(body)) & pools.keys()
         if not found:
             continue
         lead = set(lookup_keys(body[:260])) & found
-        reading = numeric and check_span(query, text) is not None
+        # A session's own subject is more informative than a cross-reference
+        # buried in the checklist or the next steps of a different task.
+        subject = set()
+        if paired and (
+            title := re.search(r"(?im)^title:[ \t]*([^\r\n]{1,240})", body[:512])
+        ):
+            subject = set(lookup_keys(title[1])) & found
+        reading = numeric and check_span(query, body) is not None
         if numeric and not reading and i >= len(rows):
             continue
         common = len(topics & concepts(body))
+        terms = clause_terms(body) if any(focus[key] for key in found) else set()
+        # A release and its date belong together. Distinct work references
+        # can instead have dedicated passages with independent results.
+        specificity = -len(found) if paired else len(found)
         for key in found:
-            if key[0].isdigit() and common < 1:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", key) and common < 1:
                 # The date alone says nothing about the subject.
                 continue
-            pools[key].append((reading, key in lead, len(found), common, -i))
+            relevance = len(focus[key] & terms) + 2 * (key in subject)
+            pools[key].append(
+                (reading, relevance, key in lead, specificity, common, -i)
+            )
     picks = []
     ordered = [sorted(group, reverse=True) for group in pools.values()]
-    for depth in (0, 1):
+    for _ in range(2):
         for group in ordered:
-            if len(group) > depth and -group[depth][-1] not in picks:
-                picks.append(-group[depth][-1])
+            # A summary can mention both subjects. Keep looking for a
+            # distinct source instead of spending two slots on that summary.
+            for entry in group:
+                position = entry[-1]
+                if -position not in picks:
+                    picks.append(-position)
+                    break
     if not picks:
         return rows
     # Do not keep title-only suggestions or move a foreign project's slots.

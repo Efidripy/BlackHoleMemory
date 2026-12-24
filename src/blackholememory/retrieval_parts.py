@@ -35,7 +35,7 @@ _BOUNDARY = re.compile(
     rf"(?:\?\s+|;\s*|\n+)(?:(?:и|а|and)\s+)?|"
     r"(?:,\s*|\s+)(?:и|а)\s+(?=(?:насколько|[а-яё]{3,}(?:ли|ла|ло|ет|ют|ит|ат|ят)\s+ли)\b)|"
     rf"(?:,\s*(?:(?:и|а|and)\s+)?|\s+(?:и|а|and)\s+)"
-    rf"(?=(?:(?:в|на|из|от|для|с|по|to|in|from|for)\s+)?{_QUESTION})",
+    rf"(?=(?:(?:в|на|из|от|для|с|по|при|to|in|from|for|under)\s+)?{_QUESTION})",
     re.I,
 )
 _APPENDIX = re.compile(
@@ -43,7 +43,7 @@ _APPENDIX = re.compile(
 )
 _EXCLUDED = ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
 _CONDITION = re.compile(
-    rf"^(?:if|when|after|in|если|когда|после)\b[^,;?]{{2,200}},\s*(?={_QUESTION})", re.I
+    rf"^(?:if|when|after|in|for|under|если|когда|после)\b[^,;?]{{2,200}},\s*(?={_QUESTION})", re.I
 )
 
 

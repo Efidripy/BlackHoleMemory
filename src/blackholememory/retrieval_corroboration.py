@@ -37,6 +37,11 @@ _DOTTED = re.compile(r"(?<![\w.-])[A-Za-z][\w-]*\d(?:\.\d+)+(?![\w-]|\.\w)")
 _IDENTIFIER = re.compile(
     r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[\w-]*|[A-Z][a-z]+(?:[A-Z][a-z]+)+)(?![\w-])"
 )
+_CODE_NAME = re.compile(
+    r"(?<![\w-])(?:[a-z][a-z0-9]{2,}(?:_[a-z0-9]{2,}){2,}"
+    r"|[A-Za-z]{3,}\d+[A-Za-z][A-Za-z0-9]{1,32}"
+    r"|[a-z]{2,}(?:[A-Z][a-z]+){2,})(?![\w-])"
+)
 
 
 def _text(item: Mapping[str, Any]) -> str:
@@ -75,6 +80,7 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     identifiers = {name.casefold() for name in _IDENTIFIER.findall(query)} - {
         "blackholememory"
     }
+    identifiers.update(name.casefold() for name in _CODE_NAME.findall(query))
     quoted = {value.casefold() for value in _QUOTED_NAME.findall(query)}
     # Product-like hyphenated names must occur as a whole. A match for
     # either component alone can otherwise be mistaken for a known subject.

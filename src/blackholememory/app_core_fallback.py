@@ -954,7 +954,10 @@ async def federated_search(
             query, project_name, ranked_hits, filters, federated_search, started, diagnostics=clause_trace,
         )
         if batches and not lesson:
+            from .retrieval_references import reserve_reference_pairs
+
             ranked_hits = review_pool(query, project_name, ranked_hits, batches)
+            ranked_hits = reserve_reference_pairs(query, project_name, ranked_hits)
     if include_rerank:
         admission.release()
     stages["model_input"] = source_positions(ranked_hits)

@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from .retrieval_scope import resolve_history_scope
+from .retrieval_event_intent import documented_event
 from .retrieval_structured import structured_evidence
 from .retrieval_references import references, revisions
 from .retrieval_check_evidence import check_evidence
@@ -201,6 +202,8 @@ def historical_question(query: str) -> bool:
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
     parts = [part.casefold().replace("ё", "е") for part in split_parts(query)]
+    if not _PRESENT.search(text) and documented_event(text, parts, dated=month):
+        return True
     if _past_event(text, parts, anchored):
         return True
     if parts and not anchored:

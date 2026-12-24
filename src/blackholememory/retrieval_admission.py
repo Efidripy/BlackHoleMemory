@@ -17,6 +17,7 @@ from .resource_limits import BHM_SEARCH_HTTP_TIMEOUT_SECONDS
 # Leave time for ranking, hydration and serialization within the 25s HTTP call.
 BHM_SEARCH_ADMISSION_SECONDS = 12.0
 BHM_SEARCH_PROVIDER_BUDGET_SECONDS = 16.0
+_PROVIDER_CUTOFF = BHM_SEARCH_HTTP_TIMEOUT_SECONDS - 3.0
 BHM_SEARCH_PROVIDER_QUEUE_LIMIT = 32
 # A primary read can fan out to two clause searches. Keep headroom in the
 # four-worker provider pool for those reads and for late SDK completions.
@@ -86,6 +87,7 @@ class _Queue:
 _PRIMARY = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
 _SEARCH_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
 _PROVIDER_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
+_FIRST_RELEASE = threading.Event()
 
 
 @dataclass
@@ -129,9 +131,7 @@ def search_scope(fn):
         # Clause lookups run under their parent's reservation and retry budget.
         if parent is not None:
             return await fn(*args, **kwargs)
-        deadline = time.monotonic() + min(
-            BHM_SEARCH_PROVIDER_BUDGET_SECONDS, BHM_SEARCH_HTTP_TIMEOUT_SECONDS - 3
-        )
+        deadline = time.monotonic() + min(BHM_SEARCH_PROVIDER_BUDGET_SECONDS, _PROVIDER_CUTOFF)
         token = _SEARCH.set(_Search(deadline))
         try:
             return await fn(*args, **kwargs)
@@ -147,21 +147,30 @@ async def admit(busy):
     if state is None or state.admitted:
         return
     start = time.monotonic()
+    # Only callers already waiting on the first batch can reclaim startup
+    # time. Keep their original clock and the HTTP response reserve.
+    grace = 0.0
+    if not _FIRST_RELEASE.is_set():
+        grace = max(0.0, _PROVIDER_CUTOFF - BHM_SEARCH_PROVIDER_BUDGET_SECONDS)
     try:
         await _SEARCH_QUEUE.acquire(
-            _PRIMARY, min(state.deadline, start + BHM_SEARCH_ADMISSION_SECONDS), busy
+            _PRIMARY, min(state.deadline, start + BHM_SEARCH_ADMISSION_SECONDS) + grace, busy
         )
         state.admitted = True
     except busy as exc:
         state.queue_ms = (time.monotonic() - start) * 1000
         raise tag(exc, "search_queue")
-    state.queue_ms = (time.monotonic() - start) * 1000
+    waited = time.monotonic() - start
+    state.queue_ms = waited * 1000
+    state.deadline += min(grace, waited)
 
 
 def release():
     state = _SEARCH.get()
     if state is not None and state.admitted:
         state.admitted = False
+        if not _FIRST_RELEASE.is_set():
+            _FIRST_RELEASE.set()
         _SEARCH_QUEUE.release(_PRIMARY)
 
 

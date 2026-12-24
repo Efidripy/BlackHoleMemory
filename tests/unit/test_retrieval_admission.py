@@ -4,6 +4,7 @@ import asyncio
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -57,6 +58,71 @@ def test_burst_bounds_primary_requests_and_releases_capacity():
     assert not admission._SEARCH_QUEUE._waiters
 
 
+def test_cold_burst_credits_only_actual_wait_and_preserves_http_reserve(monkeypatch):
+    # Advance only the admission clock. The real FIFO still wakes each pair.
+    clock = 0.0
+    monkeypatch.setattr(admission, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(admission, "_FIRST_RELEASE", threading.Event())
+    monkeypatch.setattr(admission, "_PRIMARY", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(admission, "_SEARCH_QUEUE", admission._Queue(8))
+
+    @admission.search_scope
+    async def read(started, finish):
+        await admission.admit(Busy)
+        started.set()
+        await finish.wait()
+        return admission.timings()["queue_ms"], admission._SEARCH.get().deadline
+
+    async def burst():
+        nonlocal clock
+        arrived = [asyncio.Event() for _ in range(8)]
+        gates = [asyncio.Event() for _ in range(4)]
+        tasks = [
+            asyncio.create_task(read(event, gates[i // 2])) for i, event in enumerate(arrived)
+        ]
+        await asyncio.sleep(0)
+        assert len(admission._SEARCH_QUEUE._waiters) == 6
+        for i, release_at in enumerate((8, 13, 17, 20)):
+            for event in arrived[2 * i : 2 * i + 2]:
+                await asyncio.wait_for(event.wait(), 1)
+            clock = release_at
+            gates[i].set()
+        results = await asyncio.gather(*tasks)
+        expected = [(0, 16), (8000, 22), (13000, 22), (17000, 22)]
+        assert results == [item for pair in expected for item in (pair, pair)]
+        cutoff = admission.BHM_SEARCH_HTTP_TIMEOUT_SECONDS - 3
+        assert max(deadline for _, deadline in results) <= cutoff
+        assert await read(asyncio.Event(), gates[-1]) == (0, clock + 16)
+
+    asyncio.run(burst())
+
+
+def test_short_cold_wait_and_warm_queue_keep_original_clock(monkeypatch):
+    clock = 0.0
+    deadlines = []
+
+    async def acquire(slots, deadline, busy):
+        nonlocal clock
+        deadlines.append(deadline)
+        clock += 2
+        assert slots.acquire(False)
+
+    monkeypatch.setattr(admission, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(admission, "_FIRST_RELEASE", threading.Event())
+    monkeypatch.setattr(admission._SEARCH_QUEUE, "acquire", acquire)
+
+    @admission.search_scope
+    async def read():
+        nonlocal clock
+        clock += 1  # Pre-admission work is never credited back.
+        await admission.admit(Busy)
+        return admission._SEARCH.get().deadline
+
+    assert asyncio.run(read()) == 18
+    assert asyncio.run(read()) == 3 + 16
+    assert deadlines == [1 + 18, 4 + 12]
+
+
 def test_search_fifo_has_bounded_wait_and_cancellation(monkeypatch):
     async def run():
         slots = threading.BoundedSemaphore(1)
@@ -83,6 +149,9 @@ def test_search_fifo_has_bounded_wait_and_cancellation(monkeypatch):
         assert order == [2, 3]
         assert not queue._waiters
         monkeypatch.setattr(admission, "_PRIMARY", slots)
+        warm = threading.Event()
+        warm.set()
+        monkeypatch.setattr(admission, "_FIRST_RELEASE", warm)
         monkeypatch.setattr(admission, "BHM_SEARCH_ADMISSION_SECONDS", 0.02)
         assert slots.acquire(False)
         with pytest.raises(Busy) as failure:
