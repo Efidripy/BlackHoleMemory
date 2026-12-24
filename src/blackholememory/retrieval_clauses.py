@@ -87,6 +87,20 @@ def reserve_reading(query: str, rows: list[dict]) -> list[dict]:
     return ranked
 
 
+def reference_rank(row: dict) -> bool:
+    """An absent channel may be corroborated, an explicitly poor rank may not."""
+    meta = row.get("metadata") or {}
+    sr, lr = _number(row, "semantic_rank"), _number(row, "lexical_rank")
+    direct = meta.get("retrieval_route") == "title_reference"
+    score = _number(row, "raw_qdrant_score") or _number(row, "score")
+    return (
+        (direct or sr is not None or lr is not None)
+        and (sr is None or 1 <= sr <= 12)
+        and (lr is None or 1 <= lr <= 16)
+        and (direct or (score is not None and 0.5 <= score <= 1))
+    )
+
+
 def local_evidence(query: str, rows: list[dict]) -> list[dict]:
     """Find a bounded, independently corroborated substitute for absent grades.
 
@@ -120,19 +134,8 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
         score = _number(row, "raw_qdrant_score") or _number(row, "score")
         # A duplicate found by the vector search has no title_reference
         # marker. The same literal assertion must work on either route.
-        reference_channel = (row.get("metadata") or {}).get(
-            "retrieval_route"
-        ) == "title_reference"
-        # A missing channel is different from a channel that explicitly
-        # ranked this record far below the leaders.
-        if (
-            (reference_channel or sr is not None or lr is not None)
-            and (sr is None or 1 <= sr <= 12)
-            and (lr is None or 1 <= lr <= 16)
-            and (reference_channel or (score is not None and 0.5 <= score <= 1))
-            and any(
-                set(references(part)) & set(references(_passage(row))) for part in parts
-            )
+        if reference_rank(row) and any(
+            set(references(part)) & set(references(_passage(row))) for part in parts
         ):
             candidates.append((pos, row))
             continue

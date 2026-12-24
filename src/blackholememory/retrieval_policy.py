@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from .retrieval_scope import resolve_history_scope
+from .retrieval_structured import structured_evidence
 from .retrieval_references import references
 from .retrieval_counters import counter_request
 from .retrieval_readings import check_span
@@ -265,7 +266,10 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
                 "include_temporal_unknown",
             )
         )
-        and (proof := local_evidence(request.query, memories[:3]))
+        and (
+            proof := local_evidence(request.query, memories[:3])
+            or structured_evidence(request.query, memories[:3])
+        )
     ):
         result = {
             **result,

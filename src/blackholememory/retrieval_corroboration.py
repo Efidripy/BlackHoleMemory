@@ -22,7 +22,9 @@ _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{1,48})+\b")
 # Only an inflected common noun may be detached from a product name.
 _RU_DESCRIPTOR = re.compile(
     r"([A-Z][A-Za-z]{1,48}\d{0,8})-"
-    r"(?:(?:лаунчер|сервер|сервис|метод|статус|клиент|плагин|компонент|агент)"
+    r"(?:(?:лаунчер|сервер|сервис|метод|статус|клиент|плагин|компонент|агент|"
+    r"скрипт|запрос|ответ|отч[её]т|файл|адаптер|интерфейс|контракт|формат|"
+    r"экспорт|импорт|проект|репозиторий|тест|документ|объект|артефакт)"
     r"(?:а|у|ом|е|ы|ов|ам|ами|ах)?|модул(?:ь|я|ю|ем|е|и|ей|ям|ями|ях))"
 )
 _RELEASE_LABEL = re.compile(
@@ -63,7 +65,9 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
         name for hit in memories for name in references(_text(hit))
     ):
         return True
-    dotted = {name.casefold() for name in _DOTTED.findall(query)}
+    # Already validated references must not be reinterpreted as a
+    # shorter dotted name or the numeric prefix of a compound.
+    dotted = {name.casefold() for name in _DOTTED.findall(query)} - requested
     if dotted and not dotted.issubset(
         name.casefold() for hit in memories for name in _DOTTED.findall(_text(hit))
     ):
@@ -90,6 +94,7 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
             r"(?<![\w.-])[A-Z][A-Za-z]{3,}\d{1,8}(?![\w-]|\.\w)", query
         )
     )
+    identifiers -= requested | {name.split(".")[0] for name in requested}
     if identifiers or quoted:
         literals, present = set(), set()
         aliases = _product_aliases(query)

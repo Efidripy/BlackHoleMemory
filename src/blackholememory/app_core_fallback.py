@@ -929,16 +929,20 @@ async def federated_search(
     # Deduplication compares content. A revoked, stale point must not displace
     # a different live ID whose projected text happened to be identical.
     wanted = lookup_keys(query, query=True) if include_rerank and not temporal_filter_requested and len(query) <= 512 else ()
-    suggestions = []
+    suggested = []
     if 1 <= len(wanted) <= 4:
-        suggestions = await rt._run_bounded_read(
-            "bhm.search.titles", title_candidates, rt._memory_service(), project_name, wanted, source_positions(candidates),
+        suggested = await rt._run_bounded_read(
+            "bhm.search.titles", title_candidates, rt._memory_service(), project_name, wanted, set(),
         )
+    existing = source_positions(candidates)
+    suggestions = [hit for hit in suggested if hit["id"] not in existing]
     hydrated = await hydrate(candidates + suggestions)
     filtered = app_core_hit.merge_and_sort_hits(hydrated, [], by_source=True)
     eligible = source_positions(filtered)
     if local_limit > candidate_count and len(local_hits) > candidate_count:
-        retained = set(source_positions([*local_hits[:candidate_count], *exact_hits, *alias_hits, *global_hits, *suggestions]))
+        # A match already in the vector tail needs no duplicate hydration,
+        # but it still has to survive the vector shortlist.
+        retained = set(source_positions([*local_hits[:candidate_count], *exact_hits, *alias_hits, *global_hits, *suggested]))
         filtered = shortlist(query, project_name, filtered, retained)
     selected = source_positions(filtered)
     if include_graph_expansion and filtered:

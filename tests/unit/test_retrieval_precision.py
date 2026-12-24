@@ -58,6 +58,21 @@ def test_missing_name_in_english_question_is_not_a_graded_match():
     assert not missing_subjects("restart Orion", rows)
 
 
+@pytest.mark.parametrize("field", ["title", "task_id", "conversation_notes: task_id"])
+def test_task_slug_is_only_a_reference_in_structured_fields(field):
+    preamble = "demo hybrid session record:\n"
+    line = f"{field}: ZW-450.7b-PLAN-REVIEW\n"
+    body = preamble + line + "done: accepted"
+    assert not missing_identifiers("ZW-450.7b", [row(body)])
+    for wrong in ("ZW-450.7", "ZW-450.7c", "ZW-450"):
+        assert missing_identifiers(wrong, [row(body)])
+    assert missing_identifiers("ZW-450.7b", [row(line)])
+    assert missing_identifiers("ZW-450.7b", [row(preamble + "Questions: ZW-450.7b?")])
+    assert missing_identifiers(
+        "ZW-450.7b", [row(preamble + "done: ZW-450.7b-PLAN-REVIEW")]
+    )
+
+
 def test_lookup_uses_current_revision_then_checks_exact_boundaries(tmp_path):
     from types import SimpleNamespace
     from blackholememory.retrieval_references import title_candidates

@@ -21,10 +21,20 @@ _REF = re.compile(
 _APPENDIX = re.compile(
     r"(?im)^[ \t]*(?:questions|вопросы|синонимы|synonyms|keywords|ключевые слова|aliases|tags|теги)\s*:"
 )
+_TASK_TITLE = re.compile(
+    r"(?im)^[ \t]*(?:title|(?:conversation_notes:[ \t]+)?task_id):[ \t]+"
+    r"([a-z]{2,12}-\d{1,8}(?:\.\d{1,6}){0,3}[a-z]?)"
+    r"(?:-[a-z]{3,32}){2,10}[ \t]*\r?$"
+)
 
 
 def references(text: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(m[0].lower() for m in _REF.finditer(text)))
+    keys = dict.fromkeys(m[0].lower() for m in _REF.finditer(text))
+    # Machine-generated task titles use a trailing descriptive slug.
+    # Never strip suffixes from free text or ordinary named release tags.
+    if "hybrid session record:" in text[:512].lower():
+        keys.update(dict.fromkeys(name.lower() for name in _TASK_TITLE.findall(text)))
+    return tuple(keys)
 
 
 _REVISION = re.compile(r"(?<!\w)[a-f0-9]{7,40}(?!\w)", re.I)
