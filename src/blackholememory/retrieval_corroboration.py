@@ -39,6 +39,7 @@ _IDENTIFIER = re.compile(
 )
 _CODE_NAME = re.compile(
     r"(?<![\w-])(?:[a-z][a-z0-9]{2,}(?:_[a-z0-9]{2,}){2,}"
+    r"|[A-Za-z][A-Za-z0-9]{1,48}(?:_[A-Za-z0-9]{1,48}){0,3}_[A-Za-z]{1,12}\d[A-Za-z0-9]{0,24}"
     r"|[A-Za-z]{3,}\d+[A-Za-z][A-Za-z0-9]{1,32}"
     r"|[a-z]{2,}(?:[A-Z][a-z]+){2,})(?![\w-])"
 )

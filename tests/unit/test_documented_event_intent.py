@@ -95,3 +95,11 @@ def test_name_must_not_be_inferred_from_its_components(code):
         query, [{"content": "Orbit cache slot and Nimbus 38 West"}]
     )
     assert not missing_identifiers(query, [{"content": f"Reference for {code}."}])
+
+
+@pytest.mark.parametrize("name", ["AzureLynx_R7", "alpha_v2", "cachePool_aux_T93F"])
+def test_versioned_resource_must_match_as_one_token(name):
+    query = f"Which result was recorded for {name}?"
+    for related in (name.replace("_", " "), name + "B", "old_" + name):
+        assert missing_identifiers(query, [{"content": f"Result for {related}."}])
+    assert not missing_identifiers(query, [{"content": f"Result for {name.upper()}."}])
