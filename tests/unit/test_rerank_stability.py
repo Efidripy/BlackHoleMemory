@@ -49,3 +49,18 @@ def test_russian_query_can_focus_on_late_english_evidence():
     query = "Какие ограничения ввели на размер архивов при экспорте журналов?"
     block = _listwise3_candidate_text([{"content": body}], query)[0]
     assert "size limit for archived logs" in block
+
+
+def test_default_listwise_candidate_budget_and_operator_override(monkeypatch):
+    monkeypatch.setattr(llm_rerank, "rerank_uses_paid", lambda: False)
+    monkeypatch.setenv("BHM_LLM_RERANK", "1")
+    monkeypatch.setenv("BHM_LLM_RERANK_BASE_URL", "http://example.test")
+    monkeypatch.setenv("BHM_LLM_RERANK_MODEL", "test")
+    monkeypatch.delenv("BHM_LLM_RERANK_TOP_N", raising=False)
+    monkeypatch.setenv("BHM_LLM_RERANK_MODE", "listwise3")
+    assert llm_rerank._config()[2] == 10
+    monkeypatch.setenv("BHM_LLM_RERANK_TOP_N", "21")
+    assert llm_rerank._config()[2] == 21
+    monkeypatch.delenv("BHM_LLM_RERANK_TOP_N")
+    monkeypatch.setenv("BHM_LLM_RERANK_MODE", "pointwise")
+    assert llm_rerank._config()[2] == 15
