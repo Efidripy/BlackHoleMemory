@@ -1,4 +1,4 @@
-"""Find explicit work references in bounded, project-local title metadata.
+"""Find explicit work references in bounded, project-local metadata.
 
 These are candidates only. Authoritative hydration, filters, and evidence
 checks apply independently. Nothing here assigns semantic or model scores.
@@ -14,7 +14,8 @@ from contextlib import closing
 _LOG = logging.getLogger(__name__)
 _REF = re.compile(
     r"(?<![\w.-])(?:[a-z][a-z0-9]{1,14}(?:-[a-z]{2,14}){0,2}-\d{1,8}(?:\.\d{1,6}){0,3}"
-    r"|[a-z]{1,8}\d{1,6}(?:\.\d{1,6}){1,3})(?![\w-]|\.\w)",
+    r"|[a-z]{1,8}\d{1,6}(?:\.\d{1,6}){1,3})"
+    r"(?:[a-z]{1,2}|(?:-[a-z][a-z0-9]{0,31}){1,4})?(?![\w+-]|\.\w)",
     re.I,
 )
 _APPENDIX = re.compile(
@@ -26,6 +27,35 @@ def references(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(m[0].lower() for m in _REF.finditer(text)))
 
 
+_REVISION = re.compile(r"(?<!\w)[a-f0-9]{7,40}(?!\w)", re.I)
+_REVISION_CONTEXT = re.compile(
+    r"\b(?:commit|revision|sha|коммит\w*|ревизи\w*|изменени\w*|х[эе]ш\w*)\b|\bв\s+(?=[a-f]{7,40}\b)",
+    re.I,
+)
+
+
+def revisions(text: str, *, query: bool = False) -> tuple[str, ...]:
+    """An all-letter abbreviation needs explicit Git context in a query."""
+    contextual = not query or _REVISION_CONTEXT.search(text)
+    return tuple(
+        dict.fromkeys(
+            word.lower()
+            for word in _REVISION.findall(text)
+            if not word.isdecimal() and (contextual or not word.isalpha())
+        )
+    )
+
+
+def lookup_keys(text: str, *, query: bool = False) -> tuple[str, ...]:
+    keys = references(text) + revisions(text, query=query)
+    if re.search(r"\b\d{4}\b", text):
+        from .retrieval_time import _dates, _NAMED_DAY, _normalize_day
+
+        days = _dates(_NAMED_DAY.sub(_normalize_day, text.casefold()))
+        keys += tuple(day.isoformat() for day in days)
+    return tuple(dict.fromkeys(keys))
+
+
 class ReferenceReader:
     """Optional read capability of the SQLite repository."""
 
@@ -34,10 +64,12 @@ class ReferenceReader:
             return []
         # Bound the inner query before applying substring tests. No revision
         # bodies, projected payloads, unindexed fallback, or schema changes.
-        predicates = " OR ".join("instr(lower(title), ?) > 0" for _ in wanted)
+        predicates = " OR ".join(
+            "instr(lower(title || ' ' || slug), ?) > 0" for _ in wanted
+        )
         sql = (
-            "SELECT memory_id, title FROM ("
-            "SELECT memory_id, substr(title,1,400) AS title FROM memories "
+            "SELECT memory_id, title, slug FROM ("
+            "SELECT memory_id, substr(coalesce(title,''),1,400) AS title, {slug} AS slug FROM memories "
             "INDEXED BY idx_memories_project_lifecycle_time "
             "WHERE project=? AND lifecycle='active' "
             "ORDER BY updated_at DESC, memory_id LIMIT 4096"
@@ -46,9 +78,22 @@ class ReferenceReader:
         matches = {key: [] for key in wanted}
         try:
             with closing(self._read_connection()) as db:
-                for mid, title in db.execute(sql, (project, *wanted)):
-                    for key in references(title):
-                        if key in matches and len(matches[key]) < 4:
+                slug = "''"
+                if any(
+                    c[1] == "upsert_key"
+                    for c in db.execute("PRAGMA table_info(memories)")
+                ):
+                    slug = "substr(coalesce(upsert_key,''),1,256)"
+                for mid, title, key_text in db.execute(
+                    sql.format(slug=slug), (project, *wanted)
+                ):
+                    exact = lookup_keys(title)
+                    for key in wanted:
+                        # A key may have a trailing slug. Only the hydrated
+                        # body can establish the actual token boundary.
+                        if (key in exact or key in key_text.lower()) and len(
+                            matches[key]
+                        ) < 12:
                             matches[key].append(mid)
         except sqlite3.OperationalError as exc:
             _LOG.warning("Optional title lookup unavailable (%s)", type(exc).__name__)
@@ -57,11 +102,19 @@ class ReferenceReader:
 
 
 def title_candidates(service, project, wanted, present):
-    lookup = getattr(
-        getattr(service, "repository", None), "find_title_references", None
-    )
-    if not callable(lookup):
+    repo = getattr(service, "repository", None)
+    lookup = getattr(repo, "find_title_references", None)
+    if not callable(lookup) or not project or not 1 <= len(wanted) <= 4:
         return []
+    ids = list(lookup(project, wanted))
+    commits = [key for key in wanted if _REVISION.fullmatch(key)]
+    if len(commits) == 1 and callable(getattr(repo, "_read_connection", None)):
+        from .sqlite_exact_search import _lookup_ids
+
+        try:
+            ids.extend(_lookup_ids(repo, project, commits[0]))
+        except sqlite3.OperationalError as exc:
+            _LOG.warning("Optional revision lookup unavailable (%s)", type(exc).__name__)
     return [
         {
             "id": mid,
@@ -73,14 +126,14 @@ def title_candidates(service, project, wanted, present):
                 "context_origin": "local",
             },
         }
-        for mid in lookup(project, wanted)
+        for mid in dict.fromkeys(ids)
         if mid not in present
     ]
 
 
 def reserve_references(query, project, rows, additions):
     """Expose each distinct subject to the same full-query scoring call."""
-    wanted = references(query) if len(query) <= 512 else ()
+    wanted = lookup_keys(query, query=True) if len(query) <= 512 else ()
     if not 1 <= len(wanted) <= 4:
         return rows
     from .retrieval_recall import concepts
@@ -107,20 +160,24 @@ def reserve_references(query, project, rows, additions):
                 )
             )
             or meta.get("llm_rerank_score") is not None
+            or row.get("llm_rerank_score") is not None
         ):
             continue
         slots.append(i)
         text = str(row.get("content") or row.get("memory") or "")[:6000]
         body = _APPENDIX.split(text, maxsplit=1)[0]
-        found = set(references(body)) & set(wanted)
+        found = set(lookup_keys(body)) & set(wanted)
         if not found:
             continue
-        lead = set(references(body[:260]))
+        lead = set(lookup_keys(body[:260])) & found
         reading = numeric and check_span(query, text) is not None
         if numeric and not reading and i >= len(rows):
             continue
         common = len(topics & concepts(body))
         for key in found:
+            if key[0].isdigit() and common < 1:
+                # The date alone says nothing about the subject.
+                continue
             pools[key].append((reading, key in lead, len(found), common, -i))
     picks = []
     ordered = [sorted(group, reverse=True) for group in pools.values()]

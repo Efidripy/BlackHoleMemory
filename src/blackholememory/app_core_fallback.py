@@ -25,12 +25,12 @@ from .retrieval_corroboration import missing_identifiers, protect_joint_leader
 from .retrieval_parts import split_parts
 from .retrieval_language import vector_query
 from .retrieval_evidence import prioritize_revision
-from .retrieval_policy import lookup_parts, merge_parts, order_results, review_pool
-from .retrieval_references import references, reserve_references, title_candidates
+from .retrieval_policy import lookup_parts, merge_parts, order_results, prepare_review, review_pool
+from .retrieval_references import lookup_keys, title_candidates
 from .retrieval_trace import rank_receipt, source_positions
-from .retrieval_recall import candidate_limit, reserve_paraphrases, shortlist
+from .retrieval_recall import candidate_limit, shortlist
 from .retrieval_contours import _TimedRetrievalContour, _federated_contour_trace
-from .retrieval_clauses import reserve_candidates, restore_complements
+from .retrieval_clauses import restore_complements
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache, embedding_cache_key, embed_query_with_cache
 from .mem0_adapter import get_project_mem0_memory, storage_runtime_state
@@ -928,7 +928,7 @@ async def federated_search(
 
     # Deduplication compares content. A revoked, stale point must not displace
     # a different live ID whose projected text happened to be identical.
-    wanted = references(query) if include_rerank and not temporal_filter_requested and len(query) <= 512 else ()
+    wanted = lookup_keys(query, query=True) if include_rerank and not temporal_filter_requested and len(query) <= 512 else ()
     suggestions = []
     if 1 <= len(wanted) <= 4:
         suggestions = await rt._run_bounded_read(
@@ -970,12 +970,7 @@ async def federated_search(
     ranked_hits = protect_joint_leader(length_normalized(app_core_hit._rank_hybrid_vector_hits(query, original)))
     stages = {"hybrid": source_positions(ranked_hits), "eligible": eligible, "selected": selected}
     if include_rerank and not temporal_filter_requested:
-        ranked_hits = reserve_candidates(query, project_name, ranked_hits)
-        ranked_hits = reserve_paraphrases(query, project_name, ranked_hits)
-        if wanted and not lesson:
-            ranked_hits = reserve_references(query, project_name, ranked_hits, additions)
-        elif lesson:
-            ranked_hits.extend(h for h in additions if h["metadata"]["source_id"] == lesson["id"])
+        ranked_hits = prepare_review(query, project_name, ranked_hits, additions, lesson)
     rerank_trace = {}
     clause_trace = []
     batches = {}

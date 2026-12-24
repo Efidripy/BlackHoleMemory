@@ -14,7 +14,8 @@ from .retrieval_authority import search_filters, with_conflicts
 from .retrieval_scope import resolve_history_scope
 from .retrieval_time import parse_time
 from .retrieval_confidence import assess_answerability
-from .retrieval_evidence import _record_tokens, _revisions, _tokens, readable_query
+from .retrieval_evidence import _record_tokens, _tokens, readable_query
+from .retrieval_references import revisions
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_ACTIVE = 5000
@@ -70,10 +71,10 @@ def revision_terms(request: Any) -> tuple[str, set[str]] | None:
     ):
         return None
     terms = _tokens(request.query)
-    revisions = _revisions(terms)
-    if len(revisions) != 1 or len(terms) < 2 or parse_time(request.query) is not None:
+    requested = revisions(request.query, query=True)
+    if len(requested) != 1 or len(terms) < 2 or parse_time(request.query) is not None:
         return None
-    return next(iter(revisions)), terms
+    return requested[0], terms
 
 
 def _lookup_ids(repository: Any, project: str, token: str) -> list[str]:
@@ -122,6 +123,8 @@ def exact_response(request, terms, project, service, matches, serialize):
     record = with_conflicts(service, project, eligible)[0]
     memory = serialize(record)
     assessment = assess_answerability(request.query, [memory])
+    if assessment["reason"] in {"missing_named_subjects", "revision_not_found"}:
+        return None
     if not assessment["signals"].get("open_temporal_conflict"):
         assessment.update(status="confident", reason="unique_current_revision")
     else:

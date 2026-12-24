@@ -14,9 +14,22 @@ from .retrieval_language import (
 )
 
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
+_QUESTION = re.compile(
+    r"^\s*(?:how|what|when|where|why|which|who|did|does|do|is|was|were|has|can)\b", re.I
+)
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
-_COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{2,48})+\b")
-_RU_DESCRIPTOR = re.compile(r"([A-Z][A-Za-z]{1,48})-[а-яё]{3,48}")
+_COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{1,48})+\b")
+# Only an inflected common noun may be detached from a product name.
+_RU_DESCRIPTOR = re.compile(
+    r"([A-Z][A-Za-z]{1,48}\d{0,8})-"
+    r"(?:(?:лаунчер|сервер|сервис|метод|статус|клиент|плагин|компонент|агент)"
+    r"(?:а|у|ом|е|ы|ов|ам|ами|ах)?|модул(?:ь|я|ю|ем|е|и|ей|ям|ями|ях))"
+)
+_RELEASE_LABEL = re.compile(
+    r"(?<![\w.-])v?\d{1,8}\.\d{1,8}\.\d{1,8}-"
+    r"([A-Za-z]{2,48}(?:-[A-Za-z]{2,48}){1,4})(?![\w+-]|\.\w)"
+)
+_PRODUCT = re.compile(r"(?<![\w.-])(?:[A-Z][a-z]{2,}){2,5}(?![\w.-])")
 _QUOTED_NAME = re.compile(r'["«“`]([A-Za-zА-Яа-яЁё][\w-]{2,64})["»”`]')
 _DOTTED = re.compile(r"(?<![\w.-])[A-Za-z][\w-]*\d(?:\.\d+)+(?![\w-]|\.\w)")
 _IDENTIFIER = re.compile(
@@ -29,6 +42,16 @@ def _text(item: Mapping[str, Any]) -> str:
     title = item.get("title") or metadata.get("raw_title") or ""
     body = str(item.get("content") or item.get("memory") or "")
     return f"{str(title)[:400]}\n{strip_questions(body[:16384])}"
+
+
+def _product_aliases(query: str) -> dict[str, str]:
+    """Only explicit case boundaries justify a separator, never whitespace."""
+    aliases = {}
+    for product in _PRODUCT.findall(query):
+        parts = re.findall(r"[A-Z][a-z]+", product)
+        for sep in ("-", "_"):
+            aliases[sep.join(parts).casefold()] = product.casefold()
+    return aliases
 
 
 def missing_identifiers(query: str, memories: list[dict]) -> bool:
@@ -48,7 +71,7 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     identifiers = {name.casefold() for name in _IDENTIFIER.findall(query)} - {
         "blackholememory"
     }
-    identifiers.update(value.casefold() for value in _QUOTED_NAME.findall(query))
+    quoted = {value.casefold() for value in _QUOTED_NAME.findall(query)}
     # Product-like hyphenated names must occur as a whole. A match for
     # either component alone can otherwise be mistaken for a known subject.
     for name in _COMPOUND.findall(query):
@@ -63,18 +86,29 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     # Common topic words nearby cannot supply its missing name.
     identifiers.update(
         value.casefold()
-        for value in re.findall(r"(?<![\w.-])[A-Z][A-Za-z]{4,}\d{1,8}(?![\w.-])", query)
+        for value in re.findall(
+            r"(?<![\w.-])[A-Z][A-Za-z]{3,}\d{1,8}(?![\w-]|\.\w)", query
+        )
     )
-    if identifiers:
-        present = set()
+    if identifiers or quoted:
+        literals, present = set(), set()
+        aliases = _product_aliases(query)
         for hit in memories:
-            for word in re.findall(r"[\w-]+", _text(hit)):
+            text = _text(hit)
+            if "-" in text:
+                present.update(
+                    label.casefold() for label in _RELEASE_LABEL.findall(text)
+                )
+            for word in re.findall(r"[\w-]+", text):
                 # Command options can include a leading dash in the source.
                 literal = word.lstrip("-")
-                present.add(literal.casefold())
+                key = literal.casefold()
+                literals.add(key)
+                if key in aliases:
+                    present.add(aliases[key])
                 if descriptor := _RU_DESCRIPTOR.fullmatch(literal):
                     present.add(descriptor[1].casefold())
-        if identifiers - present:
+        if quoted - literals or identifiers - literals - present:
             return True
     return False
 
@@ -85,28 +119,37 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
         return False
     if missing_identifiers(query, memories[:5]):
         return True
-    if not re.search("[а-яА-ЯёЁ]", query):
+    # In English a capital at the start of a question is grammatical.
+    # An interior proper name must still be accounted for in the sources.
+    russian = bool(re.search("[а-яА-ЯёЁ]", query))
+    if not russian and "?" not in query and not _QUESTION.search(query):
+        # Keyword searches can deliberately ask for a broader semantic match.
         return False
     names = {
-        name.casefold() for name in _NAME.findall(query) if not is_language_term(name)
-    } - _GENERIC
-    if len(names) == 1:
-        name = next(iter(names))
-        if not any(
-            name in re.findall(r"[a-z]+", _text(hit).casefold())
-            for hit in memories[:5]
-        ):
-            return True
-        return missing_setup_context(
-            query, name, [_text(hit) for hit in memories[:3]]
+        match[0].casefold()
+        for match in _NAME.finditer(query)
+        if (
+            russian
+            or query[: match.start()].rstrip().rstrip('"«“').rstrip()[-1:]
+            not in ("", "?", "!")
         )
+        and not is_language_term(match[0])
+    } - _GENERIC
     if not names:
         return False
+    texts = [_text(hit).casefold() for hit in memories[:5]]
+    if aliases := _product_aliases(query):
+        texts = [
+            re.sub(r"[\w-]+", lambda m: aliases.get(m[0], m[0]), text) for text in texts
+        ]
+    if len(names) == 1:
+        name = next(iter(names))
+        if not any(name in re.findall(r"[a-z]+", text) for text in texts):
+            return True
+        return missing_setup_context(query, name, texts[:3])
     # A result mentioning only one named system cannot establish a relationship
     # to another, absent one. Distinct records may supply the two names.
-    present = {
-        word for hit in memories[:5] for word in re.findall(r"[a-z]+", _text(hit).casefold())
-    }
+    present = {word for text in texts for word in re.findall(r"[a-z]+", text)}
     return not names.issubset(present)
 
 

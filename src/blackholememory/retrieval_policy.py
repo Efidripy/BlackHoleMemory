@@ -50,7 +50,7 @@ _HISTORY_ANCHOR = re.compile(
     r"20\d\d(?:-\d\d-\d\d)?|\d{1,2}\.\d{1,2}\.\d{4})\b"
 )
 _EVENT = re.compile(
-    r"\b(?:почему|зачем|когда|как|чем|чего|чему|что|кто|кого|кому|куда|откуда|како\w+|каки\w+|какую|где|сколько|скольких|скольким|why|when|what|how|which|where|who)\b"
+    r"\b(?:почему|зачем|когда|как|чем|чего|чему|что|кто|кого|кому|куда|откуда|како\w+|каки\w+|какая|какую|где|сколько|скольких|скольким|why|when|what|how|which|where|who)\b"
 )
 _ACTION = re.compile(
     r"\b(?:решили|сделали|вынесли|заменили|добавили|меняли|переименовали|изменил\w*|выбрали|"
@@ -63,7 +63,11 @@ _ACTION = re.compile(
     r"предложили|отложили|закрыли|признали|нашли|удалили|выявили|настроили|провели|"
     r"установили|получили|выяснилось|привело|помогло|потребовалось|"
     r"называл\w*|назвали|стали|ограничили|насчитали|разрешалось|закрепили|вернулись|охватил[аио]?|"
-    r"was|were|did|decided|replaced|changed|switched|added|fixed|migrated|introduced)\b"
+    r"вызвал[аои]?|обусловил[аои]?|заставил[аои]?|повлиял[аои]?|привел[аои]?|"
+    r"добились|достигли|закончился|закончил[аои]сь|завершился|завершил[аои]сь|"
+    r"предпочли|отклонили|разделили|обосновали|"
+    r"was|were|did|decided|replaced|changed|switched|added|fixed|migrated|introduced|"
+    r"caused|drove|prompted|motivated|chose|led to|resulted in|triggered|resolved|achieved)\b"
 )
 _PRESENT = re.compile(
     r"\b(?:сейчас|сегодня|теперь|текущ\w+|актуальн\w+|currently|today|now|current|latest)\b"
@@ -105,6 +109,10 @@ _DATED_REFERENCE = re.compile(
     r"\b(?:согласно|по итогам|по результатам|по данным)\s+(?:проверки|проверке|аудит[ау]|"
     r"отчет[ау]|обзор[ау]|испытаний|решени[яю])\b|\bпринят(?:ому|ой|ом|ым|ого)\b"
 )
+_CURRENT_REQUEST = re.compile(
+    r"\b(?:будет|будут|собираемся|следует|предстоит|стоит ли|"
+    r"will|should|would|how (?:can|do) (?:we|i)|why (?:does|is))\b"
+)
 
 
 def historical_question(query: str) -> bool:
@@ -114,12 +122,14 @@ def historical_question(query: str) -> bool:
     text = " ".join(query.casefold().replace("ё", "е").split())
     # A past-tense subordinate clause often describes the setup of a current
     # problem. Do not let it switch every other clause to session history.
-    if _FUTURE_REQUEST.search(text) and not _PAST.search(text):
+    if (
+        _FUTURE_REQUEST.search(text) or _CURRENT_REQUEST.search(text)
+    ) and not _PAST.search(text):
         return False
     month = bool(_MONTH.search(text))
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
-    parts = split_parts(query)
+    parts = [part.casefold().replace("ё", "е") for part in split_parts(query)]
     if (
         references(text)
         and not _PRESENT.search(text)
@@ -131,17 +141,11 @@ def historical_question(query: str) -> bool:
     ):
         return True
     if parts and not anchored:
-        # A past event may itself be described by a subordinate clause.
-        # Each side must have its own past action, never just a current request.
-        if (
-            len(parts) == 2
-            and parts[1].casefold().startswith("когда ")
-            and not _PRESENT.search(text)
-            and _EVENT.search(parts[0].casefold())
-            and all(_ACTION.search(part.casefold()) for part in parts)
-        ):
-            return True
-        return False
+        # A cause, the fix and its outcome can each be a separate question.
+        # A single past-tense setup cannot opt the other questions into history.
+        return not _PRESENT.search(text) and all(
+            _EVENT.search(part) and _ACTION.search(part) for part in parts
+        )
     if _PAST.search(text):
         return True
     dated_reference = (
@@ -438,6 +442,25 @@ def _unscored(hit):
             layer.pop(field, None)
     clean["score"] = 0.0
     return clean
+
+
+def prepare_review(query, project, rows, additions, lesson):
+    """Reserve distinct eligible candidates before the single scoring call."""
+    from .retrieval_clauses import reserve_candidates
+    from .retrieval_components import prefer_components
+    from .retrieval_decisions import reserve_decisions
+    from .retrieval_recall import reserve_paraphrases
+    from .retrieval_references import reserve_references
+
+    rows = reserve_candidates(query, project, rows)
+    rows = reserve_paraphrases(query, project, rows)
+    if lesson:
+        return rows + [
+            h for h in additions if h["metadata"]["source_id"] == lesson["id"]
+        ]
+    rows = reserve_decisions(query, project, rows)
+    rows = prefer_components(query, project, rows)
+    return reserve_references(query, project, rows, additions)
 
 
 def review_pool(query, project, hits, batches):

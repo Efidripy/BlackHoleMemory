@@ -60,7 +60,7 @@ def _normalize_day(match: re.Match) -> str:
 
 _VERSION = re.compile(
     r"(?<![\w.])(?:(?:верси[ияюей]+|релиз[аеу]?|version|release)\s+|v(?=\d)|(?=\d+\.\d+\.\d+))"
-    r"v?(\d{1,5}\.\d{1,5}(?:\.\d{1,5})?(?:-[a-z]+\d*)?)(?![\w-]|\.\d)",
+    r"v?(\d{1,5}\.\d{1,5}(?:\.\d{1,5})?(?:-[a-z][a-z0-9]{0,31}){0,4})(?![\w+-]|\.\w)",
     re.I,
 )
 _CURRENT = re.compile(

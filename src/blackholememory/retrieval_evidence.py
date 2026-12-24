@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from .retrieval_references import revisions
+
 _MIN_POOL_FOR_INFORMATIVE = 5
 _COMMON_TOKEN_SHARE = 0.5
 TOKEN_RE = re.compile(r"[^\W_]+(?:\.[0-9]+)*")
@@ -112,17 +114,10 @@ def _record_tokens(item: Mapping[str, Any]) -> set[str]:
     return _tokens(title) | _tokens(strip_questions(body))
 
 
-def _revisions(identifiers: set[str]) -> set[str]:
-    return {
-        term for term in identifiers
-        if re.fullmatch(r"[a-f0-9]{7,40}", term) and not term.isdecimal() and any(ch.isdigit() for ch in term)
-    }
-
-
 def prioritize_revision(query: str, hits: list[dict]) -> list[dict]:
     """Select an exact current revision before pagination, including without a model grade."""
     terms = _tokens(query)
-    if len(hits) < 2 or len(_revisions(terms)) != 1:
+    if len(hits) < 2 or len(revisions(query, query=True)) != 1:
         return hits
     for index, hit in enumerate(hits):
         if terms <= _record_tokens(hit):
@@ -150,13 +145,13 @@ def assess_text(query: str, memories: list[dict]) -> TextEvidence:
     )
     # Do not let a high model grade substitute one revision for another.
     # An explicit comparison may legitimately need two different records.
-    revisions = _revisions(identifiers)
+    requested = set(revisions(query, query=True))
     return TextEvidence(
         len(informative & first) / len(informative) if informative else 0.0,
         len(informative & pool) / len(informative) if informative else 0.0,
         identifiers <= first,
         anchor and terms <= first,
-        bool(revisions) and not any(revisions & tokens for tokens in candidates),
+        bool(requested) and not requested.issubset(set().union(*candidates)),
         conflicted,
     )
 

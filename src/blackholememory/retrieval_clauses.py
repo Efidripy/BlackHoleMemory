@@ -118,13 +118,22 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
         sr = _number(row, "semantic_rank")
         lr = _number(row, "lexical_rank")
         score = _number(row, "raw_qdrant_score") or _number(row, "score")
-        if (row.get("metadata") or {}).get(
+        # A duplicate found by the vector search has no title_reference
+        # marker. The same literal assertion must work on either route.
+        reference_channel = (row.get("metadata") or {}).get(
             "retrieval_route"
-        ) == "title_reference" and any(
-            set(references(part)) & set(references(_passage(row))) for part in parts
+        ) == "title_reference"
+        # A missing channel is different from a channel that explicitly
+        # ranked this record far below the leaders.
+        if (
+            (reference_channel or sr is not None or lr is not None)
+            and (sr is None or 1 <= sr <= 12)
+            and (lr is None or 1 <= lr <= 16)
+            and (reference_channel or (score is not None and 0.5 <= score <= 1))
+            and any(
+                set(references(part)) & set(references(_passage(row))) for part in parts
+            )
         ):
-            # A literal reference can corroborate an assertion independently
-            # of channel ranks. Only consider its own clause below.
             candidates.append((pos, row))
             continue
         if not sr or not lr or not score or not 0.5 <= score <= 1:
@@ -167,8 +176,7 @@ def local_evidence(query: str, rows: list[dict]) -> list[dict]:
                 ids
                 and set(references(body)) == ids
                 and len(shared - ids) >= 2
-                and (row.get("metadata") or {}).get("retrieval_route")
-                == "title_reference"
+                and assertion_matches(part, body)
             )
             if explicit == (start, end):
                 if not ranked and not ids:
