@@ -31,9 +31,28 @@ class _Queue:
         self._waiters = deque()
         self._lock = threading.Lock()
 
-    async def acquire(self, slots, deadline, busy):
-        ticket = object()
+    def _notify_head(self):
+        # Called under the queue lock, including from SDK completion threads.
+        while self._waiters:
+            loop, signal = self._waiters[0]
+            try:
+                loop.call_soon_threadsafe(signal.set)
+                return
+            except RuntimeError:
+                # The event loop may have closed along with its request.
+                self._waiters.popleft()
+
+    def release(self, slots):
         with self._lock:
+            slots.release()
+            self._notify_head()
+
+    async def acquire(self, slots, deadline, busy):
+        signal = asyncio.Event()
+        ticket = (asyncio.get_running_loop(), signal)
+        with self._lock:
+            if time.monotonic() >= deadline:
+                raise busy("retrieval capacity deadline")
             if not self._waiters and slots.acquire(blocking=False):
                 return
             if len(self._waiters) >= self._limit:
@@ -41,7 +60,12 @@ class _Queue:
             self._waiters.append(ticket)
         try:
             while (remaining := deadline - time.monotonic()) > 0:
-                await asyncio.sleep(min(0.01, remaining))
+                try:
+                    async with asyncio.timeout(remaining):
+                        await signal.wait()
+                except TimeoutError:
+                    break
+                signal.clear()
                 with self._lock:
                     if (
                         self._waiters[0] is ticket
@@ -52,7 +76,11 @@ class _Queue:
             raise busy("retrieval capacity deadline")
         finally:
             with self._lock:
-                self._waiters.remove(ticket)
+                if self._waiters and self._waiters[0] is ticket:
+                    self._waiters.popleft()
+                    self._notify_head()
+                elif ticket in self._waiters:
+                    self._waiters.remove(ticket)
 
 
 _PRIMARY = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
@@ -134,7 +162,7 @@ def release():
     state = _SEARCH.get()
     if state is not None and state.admitted:
         state.admitted = False
-        _PRIMARY.release()
+        _SEARCH_QUEUE.release(_PRIMARY)
 
 
 def remaining():
@@ -162,9 +190,9 @@ async def submit(executor, slots, busy, worker, *args, **kwargs):
             raise busy("retrieval provider deadline before dispatch")
         future = executor.submit(copy_context().run, worker, *args, **kwargs)
     except BaseException:
-        slots.release()
+        _PROVIDER_QUEUE.release(slots)
         raise
-    future.add_done_callback(lambda _: slots.release())
+    future.add_done_callback(lambda _: _PROVIDER_QUEUE.release(slots))
     return await asyncio.wrap_future(future)
 
 

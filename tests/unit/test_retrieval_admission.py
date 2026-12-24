@@ -67,7 +67,7 @@ def test_search_fifo_has_bounded_wait_and_cancellation(monkeypatch):
         async def take(i):
             await queue.acquire(slots, time.monotonic() + 1, Busy)
             order.append(i)
-            slots.release()
+            queue.release(slots)
 
         first = asyncio.create_task(take(1))
         second = asyncio.create_task(take(2))
@@ -78,7 +78,7 @@ def test_search_fifo_has_bounded_wait_and_cancellation(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             await first
         third = asyncio.create_task(take(3))
-        slots.release()
+        await asyncio.to_thread(queue.release, slots)
         await asyncio.gather(second, third)
         assert order == [2, 3]
         assert not queue._waiters
@@ -91,6 +91,34 @@ def test_search_fifo_has_bounded_wait_and_cancellation(monkeypatch):
         assert failure.value.bhm_search_timings["queue_ms"] > 0
         assert not admission._SEARCH_QUEUE._waiters
         slots.release()
+
+    asyncio.run(run())
+
+
+def test_waiters_sleep_until_release_and_cancelled_head_passes_signal(monkeypatch):
+    async def run():
+        queue = admission._Queue(2)
+        slots = threading.BoundedSemaphore(1)
+        assert slots.acquire(False)
+        original_sleep = asyncio.sleep
+
+        async def unexpected_poll(*args, **kwargs):
+            pytest.fail("waiters should be notified on release")
+
+        monkeypatch.setattr(admission.asyncio, "sleep", unexpected_poll)
+        tasks = [asyncio.create_task(queue.acquire(slots, time.monotonic() + 1, Busy)) for _ in range(2)]
+        await original_sleep(0)
+        queue.release(slots)
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        await tasks[1]
+        assert not slots.acquire(False)
+        assert not queue._waiters
+        queue.release(slots)
+        with pytest.raises(Busy):
+            await queue.acquire(slots, time.monotonic() - 1, Busy)
+        assert slots.acquire(False)
 
     asyncio.run(run())
 
