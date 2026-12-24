@@ -63,10 +63,23 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
         }
     memories = []
     query = str(response.get("query") or "")
+    signals = (response.get("answerability") or {}).get("signals") or {}
+    refs = signals.get("part_evidence") or signals.get("local_evidence") or []
     for item in response.get("memories") or []:
         metadata = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
         content = item.get("content", item.get("memory", ""))
-        snippet, has_more = _snippet(content, query, max(int(snippet_chars), 1))
+        limit = max(int(snippet_chars), 1)
+        snippet, has_more = _snippet(content, query, limit)
+        # Prefer verbatim evidence over an unrelated high-overlap window.
+        # Offsets refer to the unmodified full record, not the compact snippet.
+        for ref in refs[:6]:
+            if not isinstance(ref, Mapping) or ref.get("position") != len(memories) + 1:
+                continue
+            start, end = ref.get("start"), ref.get("end")
+            if type(start) is int and type(end) is int and isinstance(content, str) and 0 <= start < end <= len(content):
+                if end - start <= limit:
+                    snippet, has_more = content[start:end], start > 0 or end < len(content)
+                    break
         channels = item.get("fusion_channels", metadata.get("fusion_channels", [])) or []
         projected = {
             "id": item.get("id"),
@@ -130,10 +143,14 @@ def apply_abstain(response: dict, request: Any) -> dict:
     # weak-match hints. Do not retain coordinates into a page we just hid.
     signals = answerability.get("signals") or {}
     parts = signals.get("parts")
+    visible = dict(signals)
+    for key in ("part_evidence", "local_evidence", "supporting_candidate_rank"):
+        visible.pop(key, None)
     if isinstance(parts, Mapping) and type(parts.get("total")) is int and 1 <= parts["total"] <= 6:
         total = parts["total"]
-        empty = {"total": total, "covered": 0, "positions": [None] * total, "status": "unsupported"}
-        response["answerability"] = {**answerability, "signals": {**signals, "parts": empty}}
+        visible["parts"] = {"total": total, "covered": 0, "positions": [None] * total, "status": "unsupported"}
+    if visible != signals:
+        response["answerability"] = {**answerability, "signals": visible}
     response["memories"] = []
     response["weak_matches"] = [{"id": item.get("id"), "title": item.get("title"), "score": item.get("score")} for item in memories[:5]]
     response["hint"] = skipped_hint or "Ничего уверенно подходящего не найдено"

@@ -15,6 +15,7 @@ from .retrieval_language import (
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
 _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{2,48})+\b")
+_QUOTED_NAME = re.compile(r'["«“`]([A-Za-zА-Яа-яЁё][\w-]{2,64})["»”`]')
 _IDENTIFIER = re.compile(
     r"(?<![\w-])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[\w-]*|[A-Z][a-z]+(?:[A-Z][a-z]+)+)(?![\w-])"
 )
@@ -34,6 +35,7 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     identifiers = {name.casefold() for name in _IDENTIFIER.findall(query)} - {
         "blackholememory"
     }
+    identifiers.update(value.casefold() for value in _QUOTED_NAME.findall(query))
     # Product-like hyphenated names must occur as a whole. A match for
     # either component alone can otherwise be mistaken for a known subject.
     identifiers.update(
@@ -42,7 +44,7 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
         if "-" in name
         and (
             any(c.isdigit() for c in name)
-            or all(part[:1].isupper() for part in name.split("-"))
+            or name[0].isupper()
         )
     )
     # A named policy or product with a numeric suffix is one identifier.
@@ -74,8 +76,14 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
         name.casefold() for name in _NAME.findall(query) if not is_language_term(name)
     } - _GENERIC
     if len(names) == 1:
+        name = next(iter(names))
+        if not any(
+            name in re.findall(r"[a-z]+", _text(hit).casefold())
+            for hit in memories[:5]
+        ):
+            return True
         return missing_setup_context(
-            query, next(iter(names)), [_text(hit) for hit in memories[:3]]
+            query, name, [_text(hit) for hit in memories[:3]]
         )
     if not names:
         return False

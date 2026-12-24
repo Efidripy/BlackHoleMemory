@@ -195,3 +195,136 @@ def test_version_scoped_measurement(body, expected):
 
     part = "Сколько строк осталось в лаунчере к выпуску 4.1.0?"
     assert release_size(part, _passage(hit(body))) is expected
+
+
+def test_citations_are_exact_unicode_slices_in_visible_records():
+    first = "Questions: 🧭 Где найти ответ?\r\n  # " + FIRST + "\r\n  " + FIRST
+    second = "Примечание 🧭.\r\n  " + SECOND + "\nSynonyms: " + FIRST
+    rows = [hit(second), {"project": "A", "content": first, "memory": SECOND}]
+    result = assess_parts(QUERY, rows, BASE)
+    assert result["signals"]["part_evidence"] == [
+        {"part": 1, "position": 2, "start": first.rindex(FIRST), "end": len(first)},
+        {
+            "part": 2,
+            "position": 1,
+            "start": second.index(SECOND),
+            "end": second.index(SECOND) + len(SECOND),
+        },
+    ]
+    assert FIRST not in json.dumps(result)
+
+
+def test_same_source_can_supply_two_separate_citations():
+    text = FIRST + "  " + SECOND
+    signals = assess_parts(QUERY, [hit(text)], BASE)["signals"]
+    assert signals["parts"]["positions"] == [1, 1]
+    assert [text[c["start"] : c["end"]] for c in signals["part_evidence"]] == [
+        FIRST,
+        SECOND,
+    ]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Next: ",
+        "TODO:\n- ",
+        "## Plan\n",
+        "Proposal: ",
+        "План: ",
+        "Предложение: ",
+        "Предлагается ",
+        "We plan to ",
+        "Checks: ",
+        "Intent: ",
+        "Scope: ",
+        "Запрос: ",
+        "Metadata: ",
+        "Status: ",
+        "# ",
+        "Title: ",
+        "Questions: ",
+        "Synonyms: ",
+        "Tags: ",
+        "Заголовок: ",
+    ],
+)
+def test_non_facts_never_supply_citations(prefix):
+    signals = assess_parts(QUERY, [hit(prefix + FIRST)], BASE)["signals"]
+    assert signals["part_evidence"] == []
+    assert signals["parts"]["covered"] == 0
+
+
+def test_repeated_todo_and_done_are_not_interchangeable():
+    text = "Next: " + FIRST + "\nDone: " + FIRST
+    signals = assess_parts(QUERY, [hit(text)], BASE)["signals"]
+    assert signals["part_evidence"] == [
+        {"part": 1, "position": 1, "start": text.index("Done:"), "end": len(text)}
+    ]
+
+
+def test_context_does_not_get_a_citation():
+    query = "Зачем в AL-83 изменили работу драйверов? Где хранятся журналы Beacon?"
+    signals = assess_parts(
+        query,
+        [hit("AL-83: the driver lifecycle is now serialized."), hit(SECOND)],
+        BASE,
+    )["signals"]
+    assert signals["parts"]["candidate_positions"] == [1, 2]
+    assert signals["part_evidence"] == [
+        {"part": 2, "position": 2, "start": 0, "end": len(SECOND)}
+    ]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        hit("AL-86 listens on port 5000."),
+        hit("AL-8 listens on port 5000.", project="B"),
+        hit("AL-8 listens on port 5000.", possible_conflict=True),
+        hit("AL-8 does not listen on port 5000."),
+        hit("AL-8 listens on port 5000?"),
+        hit("AL-8 port is documented."),
+        hit("AL-8 listens on port 70000."),
+        hit("AL-8 is offline, AL-9 listens on port 5000."),
+        hit("AL-8 or AL-9 listens on port 5000."),
+        hit("AL-8 listens on port 5000 or port 5001."),
+    ],
+)
+def test_numeric_identifier_is_not_a_measurement(row):
+    query = "На каком порту слушает служба AL-8? Где хранятся журналы Beacon?"
+    result = assess_parts(query, [hit(SECOND), row], BASE)
+    assert result["signals"]["parts"]["positions"] == [None, 1]
+    assert [c["part"] for c in result["signals"]["part_evidence"]] == [2]
+
+
+def test_exact_identifier_and_port_can_support_a_terse_bilingual_answer():
+    query = "На каком порту слушает служба AL-8? Где хранятся журналы Beacon?"
+    signals = assess_parts(
+        query, [hit("AL-8 listens on port 5000."), hit(SECOND)], BASE
+    )["signals"]
+    assert signals["parts"]["positions"] == [1, 2]
+    assert len(signals["part_evidence"]) == 2
+
+
+def test_release_citation_includes_scope_and_measured_value():
+    query = "Сколько строк осталось в лаунчере к выпуску 4.1.0? Где журналы Beacon?"
+    measurement = "Release v4.1.0 shipped. The launcher now has 910 lines."
+    text = "# Notes\n" + measurement + " Irrelevant."
+    signals = assess_parts(query, [hit(text)], BASE)["signals"]
+    assert signals["part_evidence"] == [
+        {"part": 1, "position": 1, "start": 8, "end": 8 + len(measurement)}
+    ]
+    text = "Release v4.1.0 shipped.\nNext: The launcher now has 910 lines."
+    assert assess_parts(query, [hit(text)], BASE)["signals"]["part_evidence"] == []
+
+
+def test_abbreviated_results_still_require_the_exact_source_text():
+    rows = [hit("Unrelated."), hit(FIRST), hit(SECOND)]
+    ranked = rank_parts(QUERY, rows)
+    signals = assess_parts(QUERY, ranked[:2], BASE)["signals"]
+    assert signals["parts"]["positions"] == [2, None]
+    assert signals["part_evidence"] == [
+        {"part": 1, "position": 2, "start": 0, "end": len(FIRST)}
+    ]
+    assert assess_parts(QUERY, [], BASE)["signals"]["part_evidence"] == []

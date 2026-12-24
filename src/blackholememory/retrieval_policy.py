@@ -21,7 +21,12 @@ from .retrieval_evidence import strip_questions
 from .retrieval_language import _concepts, _words
 from .retrieval_history_noise import knowledge_first
 from .retrieval_supporting import supporting_answer
-from .retrieval_clauses import clause_candidate, rank_clause, supported_pair
+from .retrieval_clauses import (
+    clause_candidate,
+    local_evidence,
+    rank_clause,
+    supported_pair,
+)
 
 _LOG = logging.getLogger(__name__)
 _CLAUSE_BUDGET = 2.8
@@ -159,8 +164,33 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
     signals = result.get("signals") or {}
     parts = signals.get("parts") or {}
     if (
+        base.get("status") == "none"
+        and base.get("reason") == "low_query_coverage"
+        and signals.get("time_intent") in (None, "current")
+        and not signals.get("possible_conflict")
+        and not signals.get("open_temporal_conflict")
+        and not any(
+            getattr(request, name, None)
+            for name in (
+                "projects",
+                "as_of",
+                "valid_from",
+                "valid_to",
+                "include_archived",
+                "include_temporal_unknown",
+            )
+        )
+        and (proof := local_evidence(request.query, memories[:3]))
+    ):
+        result = {
+            **result,
+            "status": "weak",
+            "reason": "local_assertion",
+            "signals": {**signals, "local_evidence": proof},
+        }
+    if (
         parts
-        and base.get("status") == "none"
+        and result.get("status") == "none"
         and base.get("reason") == "low_query_coverage"
         and signals.get("time_intent") in (None, "current")
         and not getattr(request, "projects", None)
@@ -243,7 +273,9 @@ async def complement(query, project, hits, filters, search, started):
     return merge_parts(query, project, hits, batches)
 
 
-async def lookup_parts(query, project, hits, filters, search, started, *, diagnostics=None):
+async def lookup_parts(
+    query, project, hits, filters, search, started, *, diagnostics=None
+):
     """Look up at most two missing clauses, never widening a caller filter.
 
     The sub-searches are local to the same project and skip optional reranking
@@ -262,7 +294,9 @@ async def lookup_parts(query, project, hits, filters, search, started, *, diagno
     budget = min(_CLAUSE_BUDGET, 6.5 - (time.perf_counter() - started))
     if not missing or budget <= 0:
         if diagnostics is not None:
-            diagnostics.extend({"part": parts.index(part) + 1, "status": "skipped"} for part in missing)
+            diagnostics.extend(
+                {"part": parts.index(part) + 1, "status": "skipped"} for part in missing
+            )
         return {}
 
     async def lookup(part):
@@ -330,13 +364,24 @@ def merge_parts(query, project, hits, batches):
         for index, hit in enumerate(batch[:8]):
             meta = hit.get("metadata") or {}
             key = identity(hit)
-            if not key or meta.get("project") != project or meta.get("no_direct_answer"):
+            if (
+                not key
+                or meta.get("project") != project
+                or meta.get("no_direct_answer")
+            ):
                 continue
             original = existing.get(key, hit)
             grade = (original.get("metadata") or {}).get("llm_rerank_score")
             allowed = grade is None or (type(grade) in (int, float) and 4 < grade <= 10)
-            if index < 4 and candidate is None and allowed and key not in alternatives and (
-                _local_candidate(part, hit) or clause_candidate(part, hit, index, project)
+            if (
+                index < 4
+                and candidate is None
+                and allowed
+                and key not in alternatives
+                and (
+                    _local_candidate(part, hit)
+                    or clause_candidate(part, hit, index, project)
+                )
             ):
                 candidate = key
             if key in seen:

@@ -6,6 +6,7 @@ import math
 import re
 from collections import Counter
 
+from .retrieval_binding import assertion_matches
 from .retrieval_language import (
     _concepts,
     _words,
@@ -13,7 +14,7 @@ from .retrieval_language import (
     has_answer_focus,
     compare_language,
 )
-from .retrieval_parts import _passage, _project, split_parts
+from .retrieval_parts import _coverage, _passage, _project, split_parts
 from .retrieval_supporting import (
     _WORD,
     _anchors,
@@ -49,6 +50,65 @@ def _eligible(row: dict, project: str) -> bool:
             "time_evidence",
         )
     )
+
+
+def local_evidence(query: str, rows: list[dict]) -> list[dict]:
+    """Find a bounded, independently corroborated substitute for absent grades.
+
+    Both semantic and lexical agreement and a matching assertion are required.
+    No synthetic model score is assigned. An explicit rejection is final.
+    """
+    parts = split_parts(query) or [query]
+    if (
+        not rows
+        or len(query) > 512
+        or len(parts) > 3
+        or any(len(_terms(part)) < 2 for part in parts)
+    ):
+        return []
+    project = _project(rows[0])
+    if not project or any(
+        _flag(row, "no_direct_answer")
+        or not _valid_grade(row)
+        or _flag(row, "possible_conflict")
+        or _flag(row, "open_temporal_conflict")
+        for row in rows
+    ):
+        return []
+    candidates = []
+    for pos, row in enumerate(rows[:3], 1):
+        if not _eligible(row, project) or _number(row, "llm_rerank_score") is not None:
+            continue
+        sr = _number(row, "semantic_rank")
+        lr = _number(row, "lexical_rank")
+        score = _number(row, "raw_qdrant_score") or _number(row, "score")
+        if not sr or not lr or not score or not 0.5 <= score <= 1:
+            continue
+        if not (1 <= sr <= 6 and 1 <= lr <= 8 and min(sr, lr) <= 2):
+            continue
+        candidates.append((pos, row))
+    if not candidates:
+        return []
+    spans = _coverage(parts, [row for _, row in candidates])
+    evidence = []
+    for i, part in enumerate(parts):
+        for (pos, row), matches in zip(candidates, spans, strict=True):
+            if i not in matches:
+                continue
+            start, end = matches[i]
+            body = (row.get("content") or row.get("memory"))[start:end]
+            shared = _terms(part) & _terms(body)
+            if len(shared) < (2 if _subjects(part) else 3) or not _terms(body) - _terms(
+                part
+            ):
+                continue
+            evidence.append(
+                {"part": i + 1, "position": pos, "start": start, "end": end}
+            )
+            break
+        else:
+            return []
+    return evidence
 
 
 def _subjects(part: str) -> set[str]:
@@ -133,12 +193,57 @@ def restore_complements(
     ]
     if len(direct) < 2:
         return capped
+    # A type prior may replace a direct answer with mere context. Keep the
+    # original direct answers ahead of newly inserted context, but do not
+    # undo duplicate removal, move the lead or evict another direct answer.
+    capped = _protect_direct(reviewed, capped, project)
     groups = _leaders(parts[:2], project, direct)
     if not all(groups) or groups[0][0] == groups[1][0]:
         return capped
     selected = {id(direct[group[0]]) for group in groups}
     picks = [0] + [i for i, row in enumerate(capped) if i and id(row) in selected]
     return _reorder(capped, project, picks)
+
+
+def _protect_direct(
+    reviewed: list[dict], capped: list[dict], project: str
+) -> list[dict]:
+    prior = {id(row) for row in reviewed[:3]}
+    page = {id(row) for row in capped[:3]}
+    displaced = [
+        row
+        for row in reviewed[:3]
+        if id(row) not in page
+        and _eligible(row, project)
+        and (_number(row, "llm_rerank_score") or 0) >= 5
+    ]
+    if not displaced:
+        return capped
+    result = capped.copy()
+    for row in displaced:
+        words = _facts(row)
+        if not words:
+            continue
+        neighbors = [
+            _facts(other) for other in result[:3] if _project(other) == project
+        ]
+        if any(len(words & other) / len(words | other) >= 0.8 for other in neighbors):
+            continue
+        target = next(
+            (
+                i
+                for i in range(1, min(3, len(result)))
+                if id(result[i]) not in prior
+                and _project(result[i]) == project
+                and not _flag(result[i], "reviewed_relevance")
+                and (_number(result[i], "llm_rerank_score") or 0) < 5
+            ),
+            None,
+        )
+        origin = next((i for i, other in enumerate(result) if other is row), None)
+        if target is not None and origin is not None:
+            result[target], result[origin] = result[origin], result[target]
+    return result
 
 
 def clause_candidate(part: str, row: dict, index: int, project: str) -> bool:
@@ -210,6 +315,7 @@ def supported_pair(query: str, rows: list[dict]) -> bool:
                     match.safe
                     and (match.supported or (ids and match.coverage >= 0.4))
                     and has_answer_focus(part, sentence)
+                    and assertion_matches(part, sentence)
                 ):
                     found.add(key)
                     break

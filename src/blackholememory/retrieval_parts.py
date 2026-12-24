@@ -13,7 +13,15 @@ from .retrieval_language import (
     has_answer_focus,
 )
 from .retrieval_evidence import strip_questions
-from .retrieval_supporting import _WORD, _anchors, _terms, _literal, _passages
+from .retrieval_binding import assertion_matches
+from .retrieval_supporting import (
+    _APPENDIX as _SEARCH_TERMS,
+    _HEADER,
+    _WORD,
+    _anchors,
+    _literal,
+    _terms,
+)
 
 _WINDOW = 24
 _MAX_PARTS = 6
@@ -69,23 +77,70 @@ def _project(record: dict) -> str:
     return record.get("project") or (record.get("metadata") or {}).get("project") or ""
 
 
+def _source(record: dict) -> str:
+    value = record.get("content") or record.get("memory") or ""
+    return value[:12289] if isinstance(value, str) else ""
+
+
 def _passage(record: dict) -> str:
     metadata = record.get("metadata") or {}
     if any(record.get(key) or metadata.get(key) for key in _EXCLUDED):
         return ""
-    body = record.get("content") or record.get("memory") or ""
-    source = strip_questions(str(body)[:12289])
+    source = strip_questions(_source(record))
     if len(source) > 12288:
-        source = source[:12288]
-        source = source[: max(0, source.rfind(" "), source.rfind("\n"))]
-    return _APPENDIX.split(source, maxsplit=1)[0]
+        source = source[: max(0, source.rfind("\n"), source.rfind(". ") + 1)]
+    source = _APPENDIX.split(source, maxsplit=1)[0]
+    return _SEARCH_TERMS.split(source, maxsplit=1)[0]
+
+
+_NON_FACT = re.compile(
+    r"(?i)^\s*(?:[-*#>]+\s*)?(?:\*\*)?(?:next(?: steps?)?|to[- ]?do|plans?|"
+    r"proposals?|checks|risks?|questions?|tags|intent|scope|validation|"
+    r"summary of tasks|task id|requested|request|цель|запрос|задача|"
+    r"дальше|далее|следующи[ей] шаги?|планы?|предложени[ея]|проверки|риски|"
+    r"вопросы?|теги)\s*(?::|$|\*\*)"
+)
+_FUTURE = re.compile(
+    r"(?i)\b(?:propos(?:e|es|ed|al)|suggest(?:ed|s)?|plan(?:s|ned|ning)?|will|would|"
+    r"should|might|todo|планиру\w*|запланир\w*|предлага\w*|предлож\w*|"
+    r"намечен\w*|будет|будут|следует|предстоит|нужно|надо)\b"
+)
+_FACT_LABEL = re.compile(
+    r"(?i)^\s*(?:done|decisions?|facts?|results?|сделано|решени[ея]|итог|факт|результат):"
+)
 
 
 def _sentences(passage: str):
-    for line in _passages(passage):
-        for sentence in _PART.split(line):
-            if sentence.strip() and len(sentence) <= 1024:
-                yield sentence
+    """Keep offsets through filtering, even for repeated text in a heading."""
+    skip_section = False
+    for line in re.finditer(r"[^\n]+", passage):
+        text = line[0]
+        if _NON_FACT.match(text):
+            skip_section = True
+            continue
+        if _FACT_LABEL.match(text) or re.match(r"^\s*#{1,6}\s", text):
+            skip_section = False
+        if skip_section or _HEADER.match(text) or len(text) > 1600:
+            continue
+        start = 0
+        for boundary in _PART.finditer(text + "\n"):
+            end = boundary.start() + (boundary[0][0] in ".!")
+            raw = text[start:end]
+            offset = line.start() + start + len(raw) - len(raw.lstrip())
+            start = boundary.end()
+            sentence = raw.strip()
+            if (
+                not sentence
+                or len(sentence) > 1024
+                or boundary[0].startswith("?")
+                or "?" in sentence
+                or sentence.endswith(":")
+                or _HEADER.match(sentence)
+                or _NON_FACT.match(sentence)
+                or _FUTURE.search(sentence)
+            ):
+                continue
+            yield offset, offset + len(sentence)
 
 
 _SIZE_QUERY = re.compile(
@@ -95,26 +150,48 @@ _SIZE_QUERY = re.compile(
 _SIZE_VALUE = re.compile(
     r"\b\d+\s+(?:lines?|строк[аи]?|bytes?|байт\w*|[kmgt]i?b)\b", re.I
 )
+_PORT_QUERY = re.compile(r"(?i)\b(?:како[йм]|what|which)\s+(?:порт[уе]?|port)\b")
+_PORT_VALUE = re.compile(r"(?i)\b(?:порт[уе]?|port)\s*(?:[:=]|is|—)?\s*(\d{1,5})\b")
+
+
+def _mixed_ids(terms) -> set[str]:
+    return {
+        term
+        for term in terms
+        if any(c.isdigit() for c in term) and any(c.isalpha() for c in term)
+    }
 
 
 def release_size(part: str, passage: str) -> bool:
+    return _measurement(part, passage) is not None
+
+
+def _measurement(part: str, passage: str) -> tuple[int, int] | None:
     """A version in a release lead can scope an adjacent measured assertion."""
     if not _SIZE_QUERY.search(part) or any(c in part for c in '"«“`'):
-        return False
+        return None
     from .retrieval_time import _versions, _VERSION
 
     wanted = _versions(part.casefold())
     if len(wanted) != 1:
-        return False
+        return None
     subject = _VERSION.sub(" ", part)
     if any(c.isdigit() for c in subject):
-        return False
-    sentences = list(_sentences(passage[:1400]))[:4]
-    if not sentences or _versions(sentences[0].casefold()) != wanted:
-        return False
+        return None
+    sentences = [span for span in _sentences(passage[:3000]) if span[1] <= 1400][:4]
+    if not sentences:
+        return None
+    lead, lead_end = sentences[0]
+    if _versions(passage[lead:lead_end].casefold()) != wanted:
+        return None
     terms = _concepts(_words(subject)).keys()
     topics = terms - _GENERIC - {"line", "main", "release"}
-    for sentence in sentences:
+    previous = lead
+    for start, end in sentences:
+        if passage[previous:start].strip():
+            break
+        previous = end
+        sentence = passage[start:end]
         if set(_versions(sentence.casefold())) - set(wanted):
             break
         for clause in re.split(r",\s+", sentence):
@@ -126,18 +203,22 @@ def release_size(part: str, passage: str) -> bool:
                 continue
             if not (len(overlap) >= 2 or (overlap and "line" in terms)):
                 continue
-            if compare_language(subject, clause).safe:
-                return True
-    return False
+            if compare_language(subject, clause).safe and assertion_matches(
+                subject, clause
+            ):
+                return lead, end
+    return None
 
 
-def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
+def _coverage(
+    parts: list[str], records: list[dict]
+) -> list[dict[int, tuple[int, int]]]:
     """One source must support a clause, including what distinguishes it."""
     terms = [set(_concepts(_words(part))) for part in parts]
     differences = [[row - other for other in terms if row - other] for row in terms]
     support = []
     for record in records[:_WINDOW]:
-        covered = set()
+        covered = {}
         support.append(covered)
         if _project(record) != _project(records[0]):
             continue
@@ -151,18 +232,50 @@ def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
         passage = _passage(record)
         if not passage:
             continue
+        # strip_questions may have removed one leading prompt and whitespace.
+        source = _source(record)
+        origin = (
+            0
+            if source.startswith(passage)
+            else source.find(passage, source.find("\n") + 1)
+        )
+        if origin < 0:
+            continue
         for i, part in enumerate(parts):
-            if release_size(part, passage):
-                covered.add(i)
-        for sentence in _sentences(passage):
+            span = _measurement(part, passage)
+            if span:
+                covered[i] = origin + span[0], origin + span[1]
+        for start, end in _sentences(passage):
+            sentence = passage[start:end]
             present = _concepts(_words(sentence)).keys()
             for index, part in enumerate(parts):
                 if index in covered or not (terms[index] & present):
                     continue
                 if not all(delta & present for delta in differences[index]):
                     continue
-                if not has_answer_focus(part, sentence):
+                if not has_answer_focus(part, sentence) or not assertion_matches(
+                    part, sentence
+                ):
                     continue
+                if _SIZE_QUERY.search(part) and (
+                    not _SIZE_VALUE.search(sentence)
+                    or ("line" in terms[index] and "line" not in present)
+                ):
+                    continue
+                named_port = False
+                if _PORT_QUERY.search(part):
+                    # The identifier and the measured port must describe the
+                    # same subject. Do not mix values across a list of hosts.
+                    ports = _PORT_VALUE.findall(sentence)
+                    ids = _mixed_ids(terms[index])
+                    if (
+                        len(ports) != 1
+                        or not 1 <= int(ports[0]) <= 65535
+                        or (ids and _mixed_ids(present) != ids)
+                        or re.search(r",\s+|\s+(?:but|но|а)\s+", sentence, re.I)
+                    ):
+                        continue
+                    named_port = bool(ids)
                 match = compare_language(part, sentence)
                 # Long natural questions include introductory words. Permit a
                 # lower fraction only with multiple distinct concepts, a
@@ -175,12 +288,33 @@ def _coverage(parts: list[str], records: list[dict]) -> list[set[int]]:
                     and len((terms[index] & present) - _GENERIC) >= 3
                     and bool(present - terms[index])
                 )
+                # Technical questions often include incidental words that
+                # never occur in the assertion. Require new information in
+                # the same sentence as the named subject and two other terms.
+                named_fact = (
+                    match.safe
+                    and match.matched >= 3
+                    and match.coverage >= 0.4
+                    and bool(
+                        _mixed_ids(terms[index]) or any("_" in w for w in terms[index])
+                    )
+                    and len((terms[index] & present) - _GENERIC) >= 3
+                    and len(present - terms[index]) >= 2
+                    and not re.search(r"(?i)\b(?:why|почему|зачем)\b", part)
+                )
                 if (
                     match.supported
                     or aligned
+                    or named_fact
+                    or (
+                        named_port
+                        and match.safe
+                        and match.matched >= 2
+                        and match.coverage >= 0.4
+                    )
                     or (match.safe and match.total == 1 and terms[index] - _GENERIC)
                 ):
-                    covered.add(index)
+                    covered[index] = origin + start, origin + end
             if len(covered) == len(parts):
                 break
     return support
@@ -206,12 +340,10 @@ def _anchor_positions(parts, records, positions):
             break
         if _project(row) != _project(records[0]):
             continue
-        for line in _passages(_passage(row)):
+        passage = _passage(row)
+        for start, end in _sentences(passage):
+            line = passage[start:end]
             if len(line) < 20:
-                continue
-            if re.match(
-                r"(?i)^\s*(?:title|заголовок|next|checks|status|tags)\s*:", line
-            ):
                 continue
             words = _WORD.findall(line)
             tokens = list(map(_literal, words))
@@ -230,10 +362,7 @@ def _anchor_positions(parts, records, positions):
                 common = terms & found
                 # Unique mixed identifiers can locate a passage even across
                 # languages. They are never proof that every clause was answered.
-                mixed = any(
-                    any(c.isdigit() for c in w) and any(c.isalpha() for c in w)
-                    for w in required
-                )
+                mixed = bool(_mixed_ids(required))
                 distinct = all(
                     common - other for j, (_, _, other) in enumerate(anchors) if j != i
                 )
@@ -269,12 +398,12 @@ def rank_parts(query: str, records: list[dict]) -> list[dict]:
         if _project(records[i]) == _project(records[0])
     ]
     order = slots.copy()
-    covered = support[0].copy()
+    covered = set(support[0])
     for pos, slot in enumerate(slots):
         if slot >= 3 or len(covered) == len(parts):
             break
-        best = max(order[pos:], key=lambda i: len(support[i] - covered))
-        if not support[best] - covered:
+        best = max(order[pos:], key=lambda i: len(support[i].keys() - covered))
+        if not support[best].keys() - covered:
             break
         order.remove(best)
         order.insert(pos, best)
@@ -310,7 +439,19 @@ def assess_parts(query: str, memories: list[dict], base: dict) -> dict:
             detail["located"] = sum(pos is not None for pos in located)
             if not covered:
                 detail["status"] = "context_only"
-    result = {**base, "signals": {**(base.get("signals") or {}), "parts": detail}}
+    evidence = []
+    for part, position in enumerate(positions):
+        if position is not None:
+            start, end = support[position - 1][part]
+            evidence.append(
+                {"part": part + 1, "position": position, "start": start, "end": end}
+            )
+    signals = {
+        **(base.get("signals") or {}),
+        "parts": detail,
+        "part_evidence": evidence,
+    }
+    result = {**base, "signals": signals}
     if not complete and base.get("status") == "confident":
         result.update(status="weak", reason="incomplete_parts")
     return result

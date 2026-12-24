@@ -23,7 +23,7 @@ _NOUN_ENDINGS = {
 _FAMILIES = (
     ("log logs logging logfile logfiles", "журнал лог логирование", ""),
     ("error errors", "ошибка", "ошибок"),
-    ("failure failures failed outage outages", "сбой отказ авария неудача", ""),
+    ("failure failures outage outages", "сбой отказ авария неудача", ""),
     ("crash crashes crashed", "падение", "упал упала упало падает"),
     ("backup backups", "бэкап бекап", ""),
     (
@@ -138,11 +138,11 @@ _FAMILIES = (
         "удалить удалили удален удалена удалены",
     ),
     ("build builds building", "сборка", "собрать собран собрана сборок"),
-    ("test tests testing", "тест тестирование", "протестировать"),
+    ("test tests testing", "тест тестирование", "протестировать тестировать тестов"),
     (
-        "check checks verify verification validate validation",
+        "check checks checked verify verified verifying verification validate validates validated validating validation",
         "проверка валидация",
-        "проверить проверили проверяем проверок",
+        "проверить проверили проверяем проверяет проверяют проверок валидировать проверенный проверен проверена проверено проверены",
     ),
     ("file files", "файл", ""),
     ("folder folders directory directories", "папка каталог директория", "папок"),
@@ -160,7 +160,7 @@ _FAMILIES = (
     ("driver drivers", "драйвер", ""),
     ("screen screens display", "экран дисплей", ""),
     ("firmware", "прошивка", "прошивок"),
-    ("timeout timeouts", "таймаут", "тайм-аут"),
+    ("timeout timeouts", "таймаут тайм-аут", ""),
     ("latency delays delay", "задержка", "задержек"),
     ("status state", "статус состояние", ""),
     ("reason reasons cause causes", "причина", ""),
@@ -180,7 +180,7 @@ _FAMILIES = (
     (
         "architecture architectural",
         "архитектура",
-        "архитектурную архитектурный архитектурной",
+        "архитектурную архитектурный архитектурной архитектурное",
     ),
     ("research study", "исследование", "исследований"),
     ("ecosystem ecosystems", "экосистема", ""),
@@ -227,6 +227,78 @@ _FAMILIES = (
     ("metadata", "", "метаданные метаданных"),
     ("identifier identifiers", "идентификатор", ""),
     ("document documents", "документ", ""),
+    (
+        "reindex reindexes reindexing reindexed",
+        "переиндексация",
+        "переиндексировать переиндексирован",
+    ),
+    ("coverage", "покрытие", ""),
+    (
+        "lexical",
+        "",
+        "лексический лексические лексического лексическом лексическим лексических лексическая лексической",
+    ),
+    (
+        "semantic",
+        "",
+        "семантический семантические семантического семантическом семантическим семантических семантическая семантической",
+    ),
+    ("ranking rank ranks reranking rerank", "ранжирование", "ранжировать ранжирует"),
+    ("candidate candidates", "кандидат", ""),
+    (
+        "filter filters filtering filtered",
+        "фильтр фильтрация",
+        "фильтровать отфильтровать отфильтрован",
+    ),
+    ("freshness", "свежесть", ""),
+    (
+        "stale outdated",
+        "устаревание",
+        "устарел устарела устарело устаревший устаревших",
+    ),
+    ("enqueue enqueued enqueueing", "", "постановка-в-очередь"),
+    ("dequeue dequeued dequeueing", "", "извлечение-из-очереди"),
+    ("backlog backlogs", "", "накопившаяся-очередь"),
+    ("retry retries retried retrying", "", "повторная-попытка"),
+    ("overload overloaded", "перегрузка", "перегрузок перегруженный перегружен"),
+    ("fallback fallbacks", "", "резервный-режим резервный-маршрут"),
+    ("failover", "", "переключение-на-резерв"),
+    ("healthcheck healthchecks", "", "проверка-доступности"),
+    ("readiness", "готовность", ""),
+    ("availability", "доступность", ""),
+    ("healthy", "", "исправен исправна исправны исправно"),
+    ("unhealthy", "", "неисправен неисправна неисправны неисправно"),
+    ("pending", "", "ожидает-выполнения"),
+    ("passed", "", "пройден пройдена пройдено пройдены"),
+    ("failed", "", "провален провалена провалено провалены"),
+    ("planned scheduled", "", "запланирован запланирована запланировано запланированы"),
+    ("completed finished", "", "завершен завершена завершено завершены"),
+    ("condition conditions", "условие", ""),
+    ("prerequisite prerequisites precondition preconditions", "предусловие", ""),
+    ("only-if", "", "только-если"),
+    ("unless", "", "если-только-не"),
+    ("procedure procedures", "процедура", ""),
+    ("operation operations", "операция эксплуатация", ""),
+    ("incident incidents", "инцидент", ""),
+    ("monitoring", "мониторинг", ""),
+    ("diagnostics diagnostic", "диагностика", ""),
+    (
+        "deployment deploy deployed",
+        "развертывание деплой",
+        "развернуть развернут развернута",
+    ),
+    (
+        "archive archives archived archival archiving",
+        "архив архивация архивирование",
+        "архивировать архивирован",
+    ),
+    ("aggregation aggregate aggregated", "агрегация", "агрегировать агрегирован"),
+    ("audit audits auditing", "аудит", ""),
+    ("compatibility compatible", "совместимость", "совместим совместима совместимы"),
+    ("authoritative", "", "авторитетный авторитетное авторитетная источник-истины"),
+    ("dry-run", "", "пробный-прогон"),
+    ("previously formerly", "", "ранее раньше прежде"),
+    ("currently now", "", "сейчас теперь"),
 )
 
 
@@ -257,12 +329,13 @@ def _forms() -> dict[str, str]:
 
 
 _FORMS = _forms()
+_LANGUAGE_CONCEPTS = frozenset(_FORMS.values())
 _STOP = set(
     "a an and the or how what why when where who which can could should do does did i "
     "to as in is are was were at on of by for with from after before this that "
     "как что почему где когда чем кто чего куда какой какая какое какие каков какого "
     "каких каком каким которой чтобы можно нужно надо был была были было ли на при по "
-    "в и а но или во из к у для от со с о об через это после до такое его ее".split()
+    "в и а но или во из к у для от со с о об через это после до перед такое его ее".split()
 )
 _GENERIC = {
     "api",
@@ -276,6 +349,13 @@ _GENERIC = {
     "check",
     "system",
     "система",
+    "candidate",
+    "condition",
+    "currently",
+    "operation",
+    "prerequisite",
+    "previously",
+    "procedure",
 }
 _NEGATIVE = set(
     "не нет без никогда нельзя no not never without cannot neither nor".split()
@@ -285,7 +365,13 @@ _OPPOSITES = (
     {"allow", "forbidden"},
     {"start", "stop"},
     {"install", "remove"},
+    {"enqueue", "dequeue"},
+    {"healthy", "unhealthy"},
+    {"passed", "failed", "pending"},
+    {"planned", "completed"},
+    {"only-if", "unless"},
 )
+_DISTINCTIONS = ({"index", "reindex"}, {"backup", "fallback"}, {"retry", "restart"})
 _TOKEN = re.compile(r"[\w]+(?:[-./][\w]+)*(?:\+\+|#)?")
 _CONTRACTION = re.compile(r"\b\w+n['’]t\b")
 # A separate named subject may introduce its own negation after a comma.
@@ -298,6 +384,55 @@ _BACKUP = re.compile(
     r"\bрезервн(?:ая|ой|ую|ые|ых|ыми|ым|ое|ого|ому|ом)\s+копи(?:я|ю|и|й|ями|ям|ях|ей|ровани(?:е|я|ю|и|ем))\b"
 )
 _DB = re.compile(r"\bбаз(?:а|ы|у|е|ой|ами|ах|ам)?\s+данных\b")
+# Keep phrase matching away from paths, qualified names and flags. These phrases
+# can safely narrow a concept without guessing from a bare adjective or verb.
+_PHRASES = tuple(
+    (re.compile(rf"(?<![\w./-])(?:{pattern})(?![\w/-]|\.\w)"), canonical)
+    for pattern, canonical in (
+        (r"постановк[аиуеой]+\s+в\s+очередь", "постановка-в-очередь"),
+        (r"извлечени[еяюим]+\s+из\s+очереди", "извлечение-из-очереди"),
+        (r"накопивш(?:аяся|ейся|уюся)\s+очеред(?:ь|и)", "накопившаяся-очередь"),
+        (r"повторн(?:ая|ой|ую|ые|ых)\s+попыт(?:ка|ки|ку|кой|ок)", "повторная-попытка"),
+        (r"резервн(?:ый|ого|ому|ым|ом)\s+режим(?:а|у|ом|е)?", "резервный-режим режим"),
+        (
+            r"резервн(?:ый|ого|ому|ым|ом)\s+маршрут(?:а|у|ом|е)?",
+            "резервный-маршрут маршрут",
+        ),
+        (r"переключени[еяюим]+\s+на\s+резерв", "переключение-на-резерв"),
+        (r"проверк(?:а|и|у|ой)\s+доступности", "проверка-доступности"),
+        (r"жд[её]т\s+выполнения|ожида(?:ет|ют)\s+выполнения", "ожидает-выполнения"),
+        (r"тесты\s+прошли|прошли\s+тесты", "тесты пройдены"),
+        (r"источник(?:ом|а|у|е)?\s+истины", "источник-истины"),
+        (r"пробн(?:ый|ого|ому|ым|ом)\s+прогон(?:а|у|ом|е)?", "пробный-прогон"),
+        (r"если\s+только\s+не", "если-только-не"),
+        (r"только\s+если", "только-если"),
+        (r"only\s+if", "only-if"),
+    )
+)
+_TIME = (
+    (
+        {"before", "до", "перед"},
+        {"after", "после"},
+    ),
+    (
+        {"previously", "formerly", "ранее", "раньше", "прежде"},
+        {"currently", "now", "сейчас", "теперь"},
+    ),
+)
+_CHECK_ASPECT = (
+    {
+        "checked",
+        "verified",
+        "validated",
+        "проверили",
+        "проверен",
+        "проверена",
+        "проверено",
+        "проверены",
+    },
+    {"verifying", "validating", "проверяем", "проверяет", "проверяют"},
+)
+_FUTURE = frozenset({"will", "будет", "будут", "будем"})
 
 
 @dataclass(frozen=True)
@@ -317,6 +452,8 @@ def _words(text: str) -> list[str]:
     text = re.sub(
         r"\bж[её]стк(?:ая|ие|ую|ой|их|ими) ссылк(?:а|и|у|ой|ами|ах)\b", "хардлинк", text
     )
+    for pattern, canonical in _PHRASES:
+        text = pattern.sub(canonical, text)
     text = re.sub(
         r"\bсимволическ(?:ая|ие|ую|ой|их|ими) ссылк(?:а|и|у|ой|ами|ах)\b",
         "симлинк",
@@ -336,9 +473,30 @@ def _concepts(words: list[str]) -> dict[str, set[str]]:
     return result
 
 
+def _markers(words: set[str], groups: tuple[set[str], ...]) -> set[int]:
+    return {i for i, group in enumerate(groups) if words & group}
+
+
+def _compatible_timing(words: set[str], passage: set[str]) -> bool:
+    for axis in _TIME:
+        requested = _markers(words, axis)
+        stated = _markers(passage, axis)
+        if requested and stated and requested != stated:
+            return False
+    requested = _markers(words, _CHECK_ASPECT)
+    stated = _markers(passage, _CHECK_ASPECT)
+    if requested and stated and requested != stated:
+        return False
+    if (requested or stated) and bool(words & _FUTURE) != bool(passage & _FUTURE):
+        return False
+    return True
+
+
 def is_language_term(word: str) -> bool:
     """Known translations and grammatical words are not names of products."""
     term = word.casefold()
+    if term.isalpha():
+        term = term.replace("ё", "е")
     return term in _FORMS or term in _STOP or term in _GENERIC
 
 
@@ -426,6 +584,7 @@ def compare_language(query: str, text: str) -> LanguageMatch:
         )
     }
     negative = bool(_NEGATIVE.intersection(words))
+    word_set = set(words)
     # Do not let truncation turn a longer identifier into a different one.
     source = text[:12288]
     if len(text) > len(source):
@@ -441,6 +600,11 @@ def compare_language(query: str, text: str) -> LanguageMatch:
         if not common:
             continue
         expanded = sum(terms[c].isdisjoint(found[c]) for c in common)
+        generic_only = expanded and not common.intersection(
+            _LANGUAGE_CONCEPTS
+        ).difference(_GENERIC)
+        if generic_only:
+            expanded = 0
         matched = len(common)
         coverage = matched / total
         safe = required.issubset(passage) and negative == bool(
@@ -450,8 +614,17 @@ def compare_language(query: str, text: str) -> LanguageMatch:
             pair & terms.keys() and pair & terms.keys() != pair & found.keys()
             for pair in _OPPOSITES
         )
+        safe = safe and not any(
+            pair & terms.keys() and pair & found.keys() and not pair & common
+            for pair in _DISTINCTIONS
+        )
+        safe = safe and _compatible_timing(word_set, set(passage))
         supported = (
-            safe and matched >= 2 and coverage >= 0.6 and bool(common - _GENERIC)
+            safe
+            and not generic_only
+            and matched >= 2
+            and coverage >= 0.6
+            and bool(common - _GENERIC)
         )
         current = LanguageMatch(matched, total, coverage, expanded, safe, supported)
         if (supported, safe, matched, -expanded) > (

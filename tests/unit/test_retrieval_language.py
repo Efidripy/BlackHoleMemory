@@ -195,3 +195,80 @@ def test_expansion_never_uses_an_unverified_tag_as_body(monkeypatch):
     ]
     ranked = hits._rank_hybrid_vector_hits("Перезапустить службу", candidates)
     assert ranked[0]["id"] == "first"
+
+
+@pytest.mark.parametrize(
+    ("query", "record"),
+    [
+        (
+            "Фильтрация кандидатов перед семантическим поиском",
+            "Candidate filtering before semantic retrieval.",
+        ),
+        ("SQLite graph reindex coverage", "Покрытие переиндексации графа SQLite."),
+        ("Тайм-ауты очереди", "Queue timeouts."),
+        ("Постановка в очередь после повторной попытки", "Enqueue after retry."),
+        (
+            "Restart after Qdrant healthcheck",
+            "Перезапуск Qdrant после проверки доступности.",
+        ),
+        ("Настройки резервного режима Qdrant", "Qdrant fallback mode configuration."),
+        ("Queue tests passed", "Тесты очереди пройдены."),
+        (
+            "Архитектурное решение по архивации источников",
+            "Architectural decision on source archival.",
+        ),
+        ("Диагностика перегрузки очереди", "Queue overload diagnostics."),
+        ("Deploy only if Qdrant healthy", "Развёртывание только если Qdrant исправен."),
+        (
+            "Перезапуск если только не завершена миграция",
+            "Restart unless migration completed.",
+        ),
+    ],
+)
+def test_technical_forms_match_across_languages(query, record):
+    match = compare_language(query, record)
+    assert match.supported
+    assert match.coverage == 1.0
+    assert language_bonus(query, record) > 0
+
+
+@pytest.mark.parametrize(
+    ("query", "record"),
+    [
+        ("Покрытие переиндексации графа", "Graph indexing coverage."),
+        ("Настройка резервной копии Qdrant", "Qdrant fallback configuration."),
+        ("Постановка в очередь после сбоя", "Dequeue after failure."),
+        ("Диагностика очереди ops-17", "Diagnostics for queue ops-170."),
+        ("Не пройдены тесты очереди", "Queue tests passed."),
+        ("Пройдены тесты очереди", "Queue tests failed."),
+        ("Запланирована индексация графа", "Graph index completed."),
+        ("Deploy only if Qdrant healthy", "Deploy unless Qdrant healthy."),
+        (
+            "Перезапуск Qdrant после проверки доступности",
+            "Restart Qdrant before healthcheck.",
+        ),
+        ("Сейчас проверяем индекс графа", "Previously verified the graph index."),
+        ("Проверили индекс графа", "Verifying the graph index."),
+        ("Проверили индекс графа", "The graph index will be verified."),
+    ],
+)
+def test_new_aliases_preserve_identity_conditions_and_state(query, record):
+    match = compare_language(query, record)
+    assert not match.safe
+    assert not match.supported
+    assert language_bonus(query, record) == 0
+
+
+def test_generic_translated_terms_add_no_corroboration_even_with_name():
+    match = compare_language(
+        "Процедура, условия и состояние проекта Qdrant",
+        "Qdrant project status, procedure and conditions.",
+    )
+    assert match.safe and not match.supported and match.expanded == 0
+    assert (
+        language_bonus(
+            "Процедура, условия и состояние проекта Qdrant",
+            "Qdrant project status, procedure and conditions.",
+        )
+        == 0
+    )
