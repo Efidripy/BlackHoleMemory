@@ -14,6 +14,49 @@ from blackholememory.retrieval_trace import _contour_timing_stage
 Busy = fallback.RetrievalProviderCapacityExceeded
 
 
+def test_real_sdk_transport_errors_share_retry_and_fallback_policy(monkeypatch):
+    import httpx
+    from openai import APITimeoutError
+    from qdrant_client.http.exceptions import ResponseHandlingException
+    from blackholememory.app_retrieval_support import _is_fallback_grace_error
+
+    monkeypatch.setattr(fallback, "_configured_fallback_mode", lambda: "explicit")
+    for error in (
+        APITimeoutError(request=httpx.Request("GET", "http://localhost")),
+        ResponseHandlingException(httpx.ReadTimeout("")),
+        ResponseHandlingException(httpx.ConnectError("")),
+    ):
+        assert admission.transient(error)
+        assert _is_fallback_grace_error(error)
+    invalid = ResponseHandlingException(ValueError("invalid payload"))
+    assert not admission.transient(invalid)
+    assert not _is_fallback_grace_error(invalid)
+    monkeypatch.setattr(fallback, "_configured_fallback_mode", lambda: "disabled")
+    assert not _is_fallback_grace_error(ResponseHandlingException(httpx.ReadTimeout("")))
+
+
+def test_burst_bounds_primary_requests_and_releases_capacity():
+    active = peak = 0
+
+    @admission.search_scope
+    async def run():
+        nonlocal active, peak
+        await admission.admit(Busy)
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return admission.timings()["queue_ms"]
+
+    async def burst():
+        return await asyncio.gather(*(run() for _ in range(8)))
+
+    waits = asyncio.run(burst())
+    assert peak == 2 and active == 0
+    assert min(waits[2:]) > 0
+    assert not admission._SEARCH_QUEUE._waiters
+
+
 def test_search_fifo_has_bounded_wait_and_cancellation(monkeypatch):
     async def run():
         slots = threading.BoundedSemaphore(1)

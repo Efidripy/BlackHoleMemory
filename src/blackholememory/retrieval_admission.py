@@ -18,7 +18,9 @@ from .resource_limits import BHM_SEARCH_HTTP_TIMEOUT_SECONDS
 BHM_SEARCH_ADMISSION_SECONDS = 12.0
 BHM_SEARCH_PROVIDER_BUDGET_SECONDS = 16.0
 BHM_SEARCH_PROVIDER_QUEUE_LIMIT = 32
-BHM_SEARCH_PRIMARY_LIMIT = 3
+# A primary read can fan out to two clause searches. Keep headroom in the
+# four-worker provider pool for those reads and for late SDK completions.
+BHM_SEARCH_PRIMARY_LIMIT = 2
 
 
 class _Queue:
@@ -167,8 +169,16 @@ async def submit(executor, slots, busy, worker, *args, **kwargs):
 
 
 def transient(exc):
-    return isinstance(
-        exc, (ConnectionError, TimeoutError, httpx.TimeoutException, httpx.NetworkError)
+    transport_errors = (ConnectionError, TimeoutError, httpx.TimeoutException, httpx.NetworkError)
+    if isinstance(exc, transport_errors):
+        return True
+    # Qdrant wraps both transport errors and decoding failures. Do not retry
+    # arbitrary SDK errors, invalid payloads or HTTP status responses.
+    from openai import APIConnectionError
+    from qdrant_client.http.exceptions import ResponseHandlingException
+
+    return isinstance(exc, APIConnectionError) or (
+        isinstance(exc, ResponseHandlingException) and isinstance(exc.source, transport_errors)
     )
 
 

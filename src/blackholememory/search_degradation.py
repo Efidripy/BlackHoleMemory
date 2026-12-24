@@ -34,6 +34,8 @@ _ERRORS = {
     "ConnectError",
     "PoolTimeout",
     "ResponseHandlingException",
+    "APIConnectionError",
+    "APITimeoutError",
 }
 _PROVIDER_MS = ("queue_ms", "capacity_wait_ms", "embedding_ms", "vector_ms")
 

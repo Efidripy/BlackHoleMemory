@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 from fastapi import HTTPException
@@ -16,6 +15,7 @@ from .context_tier_promotion import (
 )
 from .retrieval_authority import scoped_fallback_records, search_window
 from .retrieval_evidence import prioritize_revision
+from .retrieval_admission import transient
 from .feedback_consolidation import FeedbackConsolidationError, build_feedback_consolidation_preview
 from .memory_service import MemoryServiceNotReady
 from .utility_feedback import UtilityEvent
@@ -27,10 +27,10 @@ _LOGGER = logging.getLogger(__name__)
 def _is_fallback_grace_error(exc: Exception) -> bool:
     if app_core_fallback._configured_fallback_mode() != "explicit":
         return False
-    if isinstance(exc, (ResponseTimeout, TimeoutError, asyncio.TimeoutError, ConnectionError)):
-        return True
     if isinstance(exc, HTTPException):
         return exc.status_code in {429, 503, 504}
+    if isinstance(exc, ResponseTimeout) or transient(exc):
+        return True
     message = str(exc).lower()
     return any(token in message for token in ("timeout", "timed out", "connection", "semaphore", "backpressure"))
 
