@@ -14,7 +14,9 @@ class _PrecomputedEmbeddingModel:
         self._used = False
 
     def embed(self, text: str, *args: Any, **kwargs: Any) -> Any:
-        if not self._used and text == self._query:
+        # Mem0 trims the lexical query before calling embed(query, "search").
+        action = args[0] if args else kwargs.get("memory_action")
+        if not self._used and action in (None, "search") and text in (self._query, self._query.strip()):
             self._used = True
             return self._embedding
         return self._original.embed(text, *args, **kwargs)
@@ -34,12 +36,7 @@ def search_with_precomputed_embedding(
     filters: dict[str, Any],
     **search_kwargs: Any,
 ) -> Any:
-    """Call Mem0's normal search path while injecting one already-made vector.
-
-    A shallow clone isolates the temporary embedding adapter from the cached
-    process-wide Memory object and preserves Mem0's filter normalization,
-    vector/BM25 scoring and reranking behavior.
-    """
+    """Keep Mem0 filtering and scoring while isolating the adapter from the cached Memory."""
 
     isolated_memory = copy(memory)
     isolated_memory.embedding_model = _PrecomputedEmbeddingModel(

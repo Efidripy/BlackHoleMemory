@@ -43,7 +43,7 @@ from .qdrant_catalog import build_qdrant_catalog
 from . import app_core_fallback
 from . import app_core_hook
 from . import app_core
-
+from . import search_degradation
 
 _SOURCE_REVISION_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -335,7 +335,7 @@ def bhm_usage_telemetry() -> dict[str, Any]:
 def bhm_retrieval_telemetry() -> dict[str, Any]:
     """Return bounded retrieval usefulness funnel aggregates."""
 
-    return app_core_hook._RETRIEVAL_FUNNEL.snapshot()
+    return {**app_core_hook._RETRIEVAL_FUNNEL.snapshot(), "search_degradations": search_degradation.telemetry.snapshot()}
 
 
 def bhm_llm_telemetry() -> dict[str, Any]:

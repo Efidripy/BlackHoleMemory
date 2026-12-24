@@ -24,7 +24,6 @@ from .retrieval_rank_tuning import (
     howto_type_bonus,
     memory_search_kwargs,
     memory_intent,
-    search_semantic_threshold,
     state_freshness_bonus,
     state_freshness_enabled,
     title_boost_enabled,
@@ -713,22 +712,13 @@ def _search_memory_collection(
         )
 
     filters = candidate_filters or {"user_id": settings.mem0_user_id}
-    threshold = search_semantic_threshold()
     search_kwargs = memory_search_kwargs(memory, top_k=max(limit, 1), filters=filters)
-    prefix_enabled = bool(os.environ.get("BHM_QUERY_EMBED_PREFIX", ""))
-    if query_embedding is None and prefix_enabled:
+    if query_embedding is None and os.environ.get("BHM_QUERY_EMBED_PREFIX"):
         query_embedding = app_core_fallback._cached_query_embedding(memory, query)
-    if query_embedding is None or (threshold is not None and "threshold" in search_kwargs and not prefix_enabled):
+    if query_embedding is None:
         result = memory.search(query, **search_kwargs)
     else:
-        result = search_with_precomputed_embedding(
-            memory,
-            query,
-            query_embedding,
-            top_k=max(limit, 1),
-            filters=filters,
-            **{key: value for key, value in search_kwargs.items() if key not in {"top_k", "filters"}},
-        )
+        result = search_with_precomputed_embedding(memory, query, query_embedding, **search_kwargs)
     if isinstance(result, dict):
         raw_hits = result.get("results") or []
     elif isinstance(result, list):

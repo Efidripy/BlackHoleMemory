@@ -2720,7 +2720,7 @@ def test_federated_search_reuses_one_query_embedding(monkeypatch):
     assert memory.embedding_model.calls == 1
     assert len(embeddings) == 2
     assert embeddings[0] is embeddings[1]
-    assert outcome.contour_trace["embedding"]["deadline_ms"] == 3000.0
+    assert outcome.contour_trace["embedding"]["deadline_ms"] == 6000.0
 
 
 def test_lexical_scoring_logic():

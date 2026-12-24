@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 import asyncio
-import functools
 import json
 import logging
 import os
@@ -49,7 +48,8 @@ from .retrieval_rank_tuning import (
     search_include_checkpoints_enabled,
 )
 
-from . import llm_rerank, retrieval_lessons
+from . import llm_rerank, retrieval_lessons, retrieval_admission as admission
+from .search_embedder import search_embedder
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,8 +61,7 @@ def _search_candidate_pool() -> int:
 # Provider SDK calls are synchronous and may outlive the response deadline.
 # Never put those calls on asyncio's shared default executor: a few cold or
 # wedged embedding/Qdrant requests there can starve health, telemetry and
-# recovery probes.  The gate is non-blocking so excess provider work fails
-# closed into the existing fallback-grace path instead of queueing forever.
+# recovery probes. Search callers wait in a bounded queue before dispatch.
 _RETRIEVAL_PROVIDER_WORKERS = _env_int("BHM_RETRIEVAL_PROVIDER_WORKERS", 4, 1)
 
 
@@ -300,8 +299,10 @@ def _effective_search_project(project: str | None) -> str:
 
 def _cached_query_embedding(memory: Any, query: str) -> Any:
     model_key = f"{settings.mem0_embedding_model}:{settings.mem0_embedding_dims}"
+    remaining = admission.remaining()
+    embedder = memory.embedding_model if remaining is None else search_embedder(memory.embedding_model, remaining)
     vector, _cache_hit = embed_query_with_cache(
-        memory.embedding_model,
+        embedder,
         f"{os.environ.get('BHM_QUERY_EMBED_PREFIX', '')}{query}",
         model_key=model_key,
         cache=_QUERY_EMBEDDING_CACHE,
@@ -319,26 +320,10 @@ def _consume_late_read_worker(task: asyncio.Task[Any]) -> None:
 
 
 async def _run_bounded_provider_call(worker: Any, /, *args: Any, **kwargs: Any) -> Any:
-    """Run one synchronous provider call outside asyncio's shared executor.
-
-    Timed-out SDK calls cannot be force-cancelled.  A dedicated, non-growing
-    executor plus a non-blocking slot gate prevents those late calls from
-    starving health/readiness probes or building an unbounded queue.
-    """
-
-    if not _RETRIEVAL_PROVIDER_SLOTS.acquire(blocking=False):
-        raise RetrievalProviderCapacityExceeded("retrieval provider capacity is busy")
-    loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(
-        _RETRIEVAL_PROVIDER_EXECUTOR,
-        functools.partial(worker, *args, **kwargs),
+    return await admission.submit(
+        _RETRIEVAL_PROVIDER_EXECUTOR, _RETRIEVAL_PROVIDER_SLOTS,
+        RetrievalProviderCapacityExceeded, worker, *args, **kwargs,
     )
-
-    def release_slot(_completed: Any) -> None:
-        _RETRIEVAL_PROVIDER_SLOTS.release()
-
-    future.add_done_callback(release_slot)
-    return await future
 
 
 async def _prepare_federated_query_embedding(project_name: str, query: str) -> tuple[Any, float]:
@@ -361,22 +346,10 @@ async def _prepare_federated_query_embedding(project_name: str, query: str) -> t
         memory = get_project_mem0_memory(project_name)
         return _cached_query_embedding(memory, query)
 
-    worker_task = asyncio.create_task(_run_bounded_provider_call(prepare))
-    try:
-        embedding = await asyncio.wait_for(
-            asyncio.shield(worker_task),
-            timeout=BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS,
-        )
-    except TimeoutError as exc:
-        if worker_task.done():
-            # A provider-raised timeout is already part of the existing
-            # fallback taxonomy; preserve it instead of calling it a deadline.
-            raise
-        worker_task.add_done_callback(_consume_late_read_worker)
-        raise EmbeddingPreparationTimeout("federated embedding preparation timed out") from exc
-    except asyncio.CancelledError:
-        worker_task.add_done_callback(_consume_late_read_worker)
-        raise
+    embedding = await admission.call(
+        "embedding_preparation", BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS,
+        lambda: _run_bounded_provider_call(prepare), _consume_late_read_worker, EmbeddingPreparationTimeout,
+    )
     return embedding, (time.perf_counter() - started) * 1000.0
 
 
@@ -575,22 +548,18 @@ async def _run_timed_retrieval_contour(name: str, worker: Any, /, *args: Any, **
     """
 
     started = time.perf_counter()
-    worker_task = asyncio.create_task(_run_bounded_provider_call(worker, *args, **kwargs))
     try:
-        result = await asyncio.wait_for(
-            asyncio.shield(worker_task),
-            timeout=BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS,
+        result = await admission.call(
+            name, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS,
+            lambda: _run_bounded_provider_call(worker, *args, **kwargs),
+            _consume_late_read_worker, TimeoutError,
         )
         return _TimedRetrievalContour(
             name=name,
             duration_ms=(time.perf_counter() - started) * 1000.0,
             result=result,
         )
-    except asyncio.CancelledError:
-        worker_task.add_done_callback(_consume_late_read_worker)
-        raise
     except TimeoutError as exc:
-        worker_task.add_done_callback(_consume_late_read_worker)
         return _TimedRetrievalContour(
             name=name,
             duration_ms=(time.perf_counter() - started) * 1000.0,
@@ -701,6 +670,7 @@ def _build_alias_hits(*, query: str, project_name: str, candidate_count: int, **
     return hits, ""
 
 
+@admission.search_scope
 async def federated_search(
     query: str,
     project_name: str,
@@ -791,6 +761,7 @@ async def federated_search(
     )
     if search_include_checkpoints_enabled() and not include_historical:
         candidate_filters.setdefault("NOT", []).append({"artifact_kind": "session-record"})
+    await admission.admit(RetrievalProviderCapacityExceeded)
     exact_task: asyncio.Task[_TimedRetrievalContour] | None = None
     if query.strip() and exact_identifier_enabled() and exact_identifier_tokens(query, query=True):
         exact_task = asyncio.create_task(
@@ -828,7 +799,7 @@ async def federated_search(
         try:
             query_embedding, embedding_duration_ms = await _prepare_federated_query_embedding(project_name, vector_text)
         except Exception as exc:  # broad: embedding failure must cancel late workers before propagating
-            _LOGGER.warning("Federated embedding preparation failed (%s)", type(exc).__name__)
+            admission.tag(exc, "provider_capacity" if isinstance(exc, RetrievalProviderCapacityExceeded) else "embedding_preparation")
             raise
 
     local_limit = candidate_limit(
@@ -879,31 +850,32 @@ async def federated_search(
             local_hits = contour.result
         else:
             global_hits = contour.result
-    if errors and not local_hits and not global_hits:
-        if isinstance(errors[0], TimeoutError):
-            raise ResponseTimeout("vector retrieval contour timed out") from errors[0]
-        raise errors[0]
-
     now = datetime.now(timezone.utc)
     local_hits = app_core_hit._apply_decay_to_vector_hits(local_hits, now)
     global_hits = app_core_hit._apply_decay_to_vector_hits(global_hits, now)
-    exact_hits: list[dict] = []
-    exact_contour: _TimedRetrievalContour | None = None
-    if exact_task is not None:
-        exact_contour = await exact_task
-        if exact_contour.error is not None:
-            raise exact_contour.error
-        exact_hits, _exact_snapshot_digest = exact_contour.result
-        exact_hits = app_core_hit._apply_decay_to_vector_hits(exact_hits, now)
-    alias_hits = []
-    alias_contour = None
-    if alias_task is not None:
-        alias_contour = await alias_task
-        if alias_contour.error is not None:
-            raise alias_contour.error
-        alias_hits, _ = alias_contour.result
-        alias_hits = app_core_hit._apply_decay_to_vector_hits(alias_hits, now)
+    async def optional_hits(task):
+        if task is None:
+            return [], None
+        contour = await task
+        if contour.error is not None:
+            if not (admission.transient(contour.error) or isinstance(contour.error, ResponseTimeout)):
+                raise admission.tag(contour.error, contour.name)
+            errors.append(contour.error)
+            return [], contour
+        return app_core_hit._apply_decay_to_vector_hits(contour.result[0], now), contour
+
+    exact_hits, exact_contour = await optional_hits(exact_task)
+    alias_hits, alias_contour = await optional_hits(alias_task)
     combined_results = [*local_hits, *exact_hits, *alias_hits, *global_hits]
+    if errors and not combined_results:
+        failure = errors[0]
+        stage = next(c.name for c in (*results, exact_contour, alias_contour)
+                     if c is not None and c.error is failure)
+        if isinstance(failure, RetrievalProviderCapacityExceeded):
+            stage = "provider_capacity"
+        if isinstance(failure, TimeoutError):
+            raise admission.tag(ResponseTimeout("retrieval contour timed out"), stage) from failure
+        raise admission.tag(failure, stage)
     filters = dict(
         memory_type=memory_type, memory_class=memory_class, event_role=event_role,
         concepts=concepts, files=files, domain=domain, semantic_type=semantic_type, priority=priority,
@@ -983,6 +955,8 @@ async def federated_search(
         )
         if batches and not lesson:
             ranked_hits = review_pool(query, project_name, ranked_hits, batches)
+    if include_rerank:
+        admission.release()
     stages["model_input"] = source_positions(ranked_hits)
     if absent:
         rerank_trace.update(enabled=True, status="skipped", reason="missing_identifier",
@@ -1021,6 +995,7 @@ async def federated_search(
         embedding_enabled=bool(query.strip()), contours=trace_contours,
         exact_enabled=exact_task is not None, rerank=rerank_trace,
     )
+    trace["provider"] = admission.timings()
     if include_rerank:
         trace["candidate_flow"] = dict(authorized=len(hydrated), unique=len(eligible), shortlisted=len(selected),
                                        hybrid=len(stages["hybrid"]), merged=len(stages["merged"]))

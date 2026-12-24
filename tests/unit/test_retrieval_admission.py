@@ -1,0 +1,251 @@
+"""Capacity, cancellation and transient failures in the search read path."""
+
+import asyncio
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from blackholememory import app_core_fallback as fallback
+from blackholememory import retrieval_admission as admission
+from blackholememory.retrieval_trace import _contour_timing_stage
+
+Busy = fallback.RetrievalProviderCapacityExceeded
+
+
+def test_search_fifo_has_bounded_wait_and_cancellation(monkeypatch):
+    async def run():
+        slots = threading.BoundedSemaphore(1)
+        queue = admission._Queue(2)
+        assert slots.acquire(False)
+        order = []
+
+        async def take(i):
+            await queue.acquire(slots, time.monotonic() + 1, Busy)
+            order.append(i)
+            slots.release()
+
+        first = asyncio.create_task(take(1))
+        second = asyncio.create_task(take(2))
+        await asyncio.sleep(0)
+        with pytest.raises(Busy):
+            await take(3)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        third = asyncio.create_task(take(3))
+        slots.release()
+        await asyncio.gather(second, third)
+        assert order == [2, 3]
+        assert not queue._waiters
+        monkeypatch.setattr(admission, "_PRIMARY", slots)
+        monkeypatch.setattr(admission, "BHM_SEARCH_ADMISSION_SECONDS", 0.02)
+        assert slots.acquire(False)
+        with pytest.raises(Busy) as failure:
+            await admission.search_scope(admission.admit)(Busy)
+        assert failure.value.bhm_search_stage == "search_queue"
+        assert failure.value.bhm_search_timings["queue_ms"] > 0
+        assert not admission._SEARCH_QUEUE._waiters
+        slots.release()
+
+    asyncio.run(run())
+
+
+def test_retry_once_across_nested_readers_without_duplicating_results():
+    attempts = []
+
+    async def transient():
+        attempts.append(1)
+        if len(attempts) != 2:
+            raise ConnectionError("temporary")
+        return ["one"]
+
+    @admission.search_scope
+    async def nested():
+        return await admission.call(
+            "local_vector", 1, transient, lambda _: None, TimeoutError
+        )
+
+    @admission.search_scope
+    async def query():
+        assert await nested() == ["one"]
+        with pytest.raises(ConnectionError):
+            await nested()
+        assert admission.timings()["attempts"] == 2
+        assert admission.timings()["vector_ms"] > 0
+
+    asyncio.run(query())
+    assert len(attempts) == 3
+    assert not admission.timings()
+
+
+def test_no_retry_of_validation_failure_or_expired_attempt():
+    calls = []
+
+    @admission.search_scope
+    async def run():
+        async def invalid():
+            calls.append(1)
+            raise ValueError("invalid scope")
+
+        async def slow():
+            calls.append(1)
+            await asyncio.sleep(2)
+
+        for fn, error in ((invalid, ValueError), (slow, TimeoutError)):
+            with pytest.raises(error):
+                await admission.call("alias", 0.02, fn, lambda _: None, TimeoutError)
+        assert admission.timings()["attempts"] == 1
+
+    asyncio.run(run())
+    assert len(calls) == 2
+
+
+def test_slow_sdk_owns_slot_after_timeout_and_queued_call_never_starts():
+    started = threading.Event()
+    release = threading.Event()
+    slots = threading.BoundedSemaphore(1)
+    calls = []
+
+    def blocking():
+        calls.append(1)
+        started.set()
+        release.wait(3)
+
+    @admission.search_scope
+    async def run(pool):
+        async def go():
+            return await admission.submit(pool, slots, Busy, blocking)
+
+        try:
+            first = asyncio.create_task(
+                admission.call("local_vector", 0.15, go, lambda _: None, TimeoutError)
+            )
+            assert await asyncio.to_thread(started.wait, 1)
+            with pytest.raises(TimeoutError):
+                await first
+            assert not slots.acquire(False)
+            with pytest.raises((Busy, TimeoutError)):
+                await admission.call(
+                    "global_vector", 0.05, go, lambda _: None, TimeoutError
+                )
+            assert not slots.acquire(False)
+            assert not admission._PROVIDER_QUEUE._waiters
+        finally:
+            release.set()
+
+    with ThreadPoolExecutor(1) as pool:
+        asyncio.run(run(pool))
+    assert slots.acquire(False)
+    assert calls == [1]
+
+
+def test_retry_and_queue_use_same_deadline(monkeypatch):
+    monkeypatch.setattr(admission, "BHM_SEARCH_PROVIDER_BUDGET_SECONDS", 0.08)
+    count = 0
+
+    @admission.search_scope
+    async def query():
+        async def broken():
+            nonlocal count
+            count += 1
+            raise ConnectionError()
+
+        with pytest.raises(ConnectionError):
+            await admission.call(
+                "local_vector", 3, broken, lambda _: None, TimeoutError
+            )
+
+    asyncio.run(query())
+    assert count == 1
+
+
+def test_queue_reservation_released_on_abort_and_nested_lookup(monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(admission, "_PRIMARY", slots)
+
+    @admission.search_scope
+    async def inner():
+        await admission.admit(Busy)
+        assert not slots.acquire(False)
+
+    @admission.search_scope
+    async def query():
+        await admission.admit(Busy)
+        await inner()
+        assert not slots.acquire(False)
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(query())
+    assert slots.acquire(False)
+
+
+def test_trace_never_reflects_provider_payload():
+    trace = {
+        "schema_version": "bhm.retrieval-contour-trace.v1",
+        "provider": {
+            "attempts": 2,
+            "capacity_wait_ms": 4.5,
+            "queue_ms": -1,
+            "secret": "omit",
+            "embedding_ms": float("inf"),
+            "vector_ms": False,
+        },
+    }
+    assert _contour_timing_stage(trace)["provider"] == {
+        "attempts": 2,
+        "capacity_wait_ms": 4.5,
+    }
+
+
+def test_transient_exact_failure_does_not_hide_authoritative_vector(monkeypatch):
+    from tests.unit.test_project_scope import _install_search_records
+    from tests.app_patch import patch_app_import
+
+    _install_search_records(monkeypatch, "blackholememory", ["live"])
+
+    async def embedding(*args):
+        return [1.0], 1.0
+
+    def search(**kwargs):
+        return [
+            {
+                "id": "live",
+                "content": "live",
+                "score": 0.95,
+                "metadata": {
+                    "project": "blackholememory",
+                    "memory_type": "fact",
+                    "tags": [],
+                    "files": [],
+                },
+            }
+        ]
+
+    def broken(**kwargs):
+        raise ConnectionError("transient")
+
+    monkeypatch.setattr(fallback, "_prepare_federated_query_embedding", embedding)
+    monkeypatch.setattr(fallback.app_core_hit, "_search_memory_collection", search)
+    patch_app_import(monkeypatch, "exact_identifier_enabled", lambda: True)
+    monkeypatch.setattr(
+        fallback, "exact_identifier_tokens", lambda *a, **kw: ["ZX-1234"]
+    )
+    monkeypatch.setattr(fallback, "_build_exact_identifier_hits", broken)
+    outcome = asyncio.run(
+        fallback.federated_search(
+            "ZX-1234",
+            "blackholememory",
+            include_rerank=False,
+            include_global=False,
+            include_graph_expansion=False,
+        )
+    )
+    assert [row["id"] for row in outcome.hits] == ["live"]
+    contour = next(
+        c for c in outcome.contour_trace["contours"] if c["name"] == "exact_identifier"
+    )
+    assert contour["status"] == "failed" and contour["error_class"] == "ConnectionError"
+    assert outcome.contour_trace["provider"]["attempts"] == 2

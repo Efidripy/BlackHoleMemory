@@ -60,7 +60,7 @@ BHM_CODE_COVERAGE_PROBE_TIMEOUT_SECONDS = 5
 BHM_CODE_GRAPH_SOFT_WAIT_SECONDS = 20
 BHM_INDEX_MAX_FILES_PER_RUN = 666
 BHM_SPECULATIVE_SEARCH_TIMEOUT_SECONDS = 3
-BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS = 3
+BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS = 7
 def _bounded_env_seconds(name: str, default: float, *, minimum: float, maximum: float) -> float:
     """Read one operator timeout without allowing an unbounded wait."""
 
@@ -74,7 +74,7 @@ def _bounded_env_seconds(name: str, default: float, *, minimum: float, maximum: 
 # Allow a longer cold embedding window when the local model owns the GPU.
 BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS = _bounded_env_seconds(
     "BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS",
-    3.0,
+    6.0,
     minimum=3.0,
     maximum=15.0,
 )

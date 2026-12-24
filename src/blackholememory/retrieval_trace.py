@@ -134,8 +134,12 @@ def _contour_timing_stage(trace: Mapping[str, Any] | None) -> dict[str, Any] | N
                 "deadline_ms": _bounded_duration_ms(raw_contour.get("deadline_ms")),
             }
         )
+    from .search_degradation import _provider_timings
+
+    provider = _provider_timings(trace.get("provider"))
     return {
         "name": "contour_timings",
+        **({"provider": provider} if provider else {}),
         "schema_version": "bhm.retrieval-contour-trace.v1",
         "total_duration_ms": _bounded_duration_ms(trace.get("total_duration_ms")),
         "embedding": {

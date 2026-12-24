@@ -1,0 +1,214 @@
+"""Bound the read-only retrieval fan-out across requests and event loops."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import threading
+import time
+from collections import deque
+from contextvars import ContextVar, copy_context
+from dataclasses import dataclass
+
+import httpx
+
+from .resource_limits import BHM_SEARCH_HTTP_TIMEOUT_SECONDS
+
+# Leave time for ranking, hydration and serialization within the 25s HTTP call.
+BHM_SEARCH_ADMISSION_SECONDS = 12.0
+BHM_SEARCH_PROVIDER_BUDGET_SECONDS = 16.0
+BHM_SEARCH_PROVIDER_QUEUE_LIMIT = 32
+BHM_SEARCH_PRIMARY_LIMIT = 3
+
+
+class _Queue:
+    """FIFO tickets are loop independent. No worker thread waits for a slot."""
+
+    def __init__(self, limit):
+        self._limit = limit
+        self._waiters = deque()
+        self._lock = threading.Lock()
+
+    async def acquire(self, slots, deadline, busy):
+        ticket = object()
+        with self._lock:
+            if not self._waiters and slots.acquire(blocking=False):
+                return
+            if len(self._waiters) >= self._limit:
+                raise busy("retrieval wait queue full")
+            self._waiters.append(ticket)
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                await asyncio.sleep(min(0.01, remaining))
+                with self._lock:
+                    if (
+                        self._waiters[0] is ticket
+                        and time.monotonic() < deadline
+                        and slots.acquire(blocking=False)
+                    ):
+                        return
+            raise busy("retrieval capacity deadline")
+        finally:
+            with self._lock:
+                self._waiters.remove(ticket)
+
+
+_PRIMARY = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
+_SEARCH_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
+_PROVIDER_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
+
+
+@dataclass
+class _Search:
+    deadline: float
+    admitted: bool = False
+    attempts: int = 1
+    queue_ms: float = 0
+    capacity_wait_ms: float = 0
+    embedding_ms: float = 0
+    vector_ms: float = 0
+
+
+_SEARCH: ContextVar[_Search | None] = ContextVar("search_admission", default=None)
+_STAGE_END: ContextVar[float | None] = ContextVar("provider_end", default=None)
+
+
+def timings():
+    state = _SEARCH.get()
+    if state is None:
+        return {}
+    return {
+        "attempts": state.attempts,
+        **{
+            key: round(getattr(state, key), 3)
+            for key in ("queue_ms", "capacity_wait_ms", "embedding_ms", "vector_ms")
+        },
+    }
+
+
+def tag(exc, stage):
+    exc.bhm_search_stage = stage
+    exc.bhm_search_timings = timings()
+    return exc
+
+
+def search_scope(fn):
+    @functools.wraps(fn)
+    async def scoped(*args, **kwargs):
+        parent = _SEARCH.get()
+        # Clause lookups run under their parent's reservation and retry budget.
+        if parent is not None:
+            return await fn(*args, **kwargs)
+        deadline = time.monotonic() + min(
+            BHM_SEARCH_PROVIDER_BUDGET_SECONDS, BHM_SEARCH_HTTP_TIMEOUT_SECONDS - 3
+        )
+        token = _SEARCH.set(_Search(deadline))
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            release()
+            _SEARCH.reset(token)
+
+    return scoped
+
+
+async def admit(busy):
+    state = _SEARCH.get()
+    if state is None or state.admitted:
+        return
+    start = time.monotonic()
+    try:
+        await _SEARCH_QUEUE.acquire(
+            _PRIMARY, min(state.deadline, start + BHM_SEARCH_ADMISSION_SECONDS), busy
+        )
+        state.admitted = True
+    except busy as exc:
+        state.queue_ms = (time.monotonic() - start) * 1000
+        raise tag(exc, "search_queue")
+    state.queue_ms = (time.monotonic() - start) * 1000
+
+
+def release():
+    state = _SEARCH.get()
+    if state is not None and state.admitted:
+        state.admitted = False
+        _PRIMARY.release()
+
+
+def remaining():
+    deadline = _STAGE_END.get()
+    return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+
+async def submit(executor, slots, busy, worker, *args, **kwargs):
+    """The underlying concurrent future owns the slot, even after cancellation."""
+    state = _SEARCH.get()
+    end = _STAGE_END.get()
+    if end is None:
+        # Non-search callers such as warmup retain fail-fast admission.
+        if not slots.acquire(blocking=False):
+            raise busy("retrieval provider capacity is busy")
+    else:
+        start = time.monotonic()
+        try:
+            await _PROVIDER_QUEUE.acquire(slots, end, busy)
+        finally:
+            if state is not None:
+                state.capacity_wait_ms += (time.monotonic() - start) * 1000
+    try:
+        if end is not None and end <= time.monotonic():
+            raise busy("retrieval provider deadline before dispatch")
+        future = executor.submit(copy_context().run, worker, *args, **kwargs)
+    except BaseException:
+        slots.release()
+        raise
+    future.add_done_callback(lambda _: slots.release())
+    return await asyncio.wrap_future(future)
+
+
+def transient(exc):
+    return isinstance(
+        exc, (ConnectionError, TimeoutError, httpx.TimeoutException, httpx.NetworkError)
+    )
+
+
+async def call(stage, timeout, dispatch, consume, deadline_error):
+    """Retry one completed transient failure per search, never a late SDK worker."""
+    start = time.monotonic()
+    state = _SEARCH.get()
+    end = min(start + timeout, state.deadline) if state else start + timeout
+    token = _STAGE_END.set(end)
+    try:
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise deadline_error("retrieval stage deadline")
+            task = asyncio.create_task(dispatch())
+            try:
+                # The underlying SDK call is protected by submit's completion
+                # callback. The admission wait itself must remain cancellable.
+                async with asyncio.timeout(left):
+                    return await task
+            except asyncio.CancelledError:
+                task.add_done_callback(consume)
+                raise
+            except Exception as exc:
+                if task.cancelled():
+                    raise deadline_error("retrieval stage deadline") from exc
+                if (
+                    state is None
+                    or state.attempts != 1
+                    or not transient(exc)
+                    or end - time.monotonic() < 0.25
+                ):
+                    raise
+                state.attempts = 2
+                await asyncio.sleep(0.05)
+    finally:
+        _STAGE_END.reset(token)
+        if state is not None:
+            elapsed = (time.monotonic() - start) * 1000
+            if stage == "embedding_preparation":
+                state.embedding_ms = max(state.embedding_ms, elapsed)
+            elif stage in ("local_vector", "global_vector"):
+                state.vector_ms = max(state.vector_ms, elapsed)

@@ -1,10 +1,4 @@
-"""Application service for the canonical project-scoped memory search path.
-
-The service owns the response/fallback policy for ``POST /bhm/search`` while
-the HTTP adapter remains responsible for request models and dependency wiring.
-MCP continues to call the same REST path, so the transport and public contract
-remain unchanged.
-"""
+"""Response and fallback policy for the canonical project-scoped memory search path."""
 
 from __future__ import annotations
 
@@ -18,6 +12,7 @@ from .retrieval_policy import evaluate, finalize_scope, plan_scope
 from .memory_search_compact import apply_abstain, finalize_search_response
 from .memory_search_multiproject import execute_multiproject_search
 from .retrieval_rank_tuning import search_include_global_enabled
+from .search_degradation import partial_degradations, read_fallback
 
 
 def read_only_side_effects() -> dict[str, Any]:
@@ -68,6 +63,17 @@ class MemorySearchService:
         existing = response.get("hint")
         response["hint"] = f"{existing}; {hint}" if existing else hint
 
+    def _finish_federated(self, response, request, project_name, degradations):
+        response = apply_abstain(response, request)
+        self._add_default_project_hint(response, request, project_name)
+        result = finalize_search_response(response, request)
+        if degradations:
+            result["retrieval"]["degradations"] = degradations
+            if result.get("detail") == "compact" and result["retrieval"]["mode"] == "federated-fallback-grace":
+                event = degradations[0]
+                result["fallback_grace"] = {"stage": event["stage"], "reason": event["error_class"]}
+        return result
+
     async def execute(self, request: Any) -> dict[str, Any]:
         """Return a stable search response without changing storage state."""
 
@@ -108,9 +114,10 @@ class MemorySearchService:
             return await execute_multiproject_search(request, history, self._dependencies)
 
         project_name = self._dependencies.effective_search_project(request.project)
+        started, warmup = time.perf_counter(), True
         try:
             await self._dependencies.ensure_provider_warmup_ready()
-            started = time.perf_counter()
+            started, warmup = time.perf_counter(), False
             federated_kwargs = {
                 "limit": request.limit,
                 "offset": request.offset,
@@ -138,12 +145,15 @@ class MemorySearchService:
                 **federated_kwargs,
             )
             hits, total = federated_result
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            trace = getattr(federated_result, "contour_trace", None)
+            degradations = partial_degradations(trace, elapsed_ms)
             query_plan = build_retrieval_query_plan(
                 requested_limit=request.limit,
                 offset=request.offset,
                 total_candidates=total,
                 returned_hits=hits,
-                duration_ms=(time.perf_counter() - started) * 1000.0,
+                duration_ms=elapsed_ms,
                 include_global=not inferred and search_include_global_enabled(),
                 include_graph_expansion=not history.include_historical,
                 typed_filter_requested=(
@@ -154,7 +164,7 @@ class MemorySearchService:
                     getattr(request, field, None) is not None
                     for field in ("as_of", "valid_from", "valid_to")
                 ) or bool(getattr(request, "include_temporal_unknown", False)),
-                contour_trace=getattr(federated_result, "contour_trace", None),
+                contour_trace=trace,
             )
             memories = [self._dependencies.serialize_vector_hit(item) for item in hits]
             self._dependencies.emit_memory_pulses(memories)
@@ -167,9 +177,7 @@ class MemorySearchService:
                     "local_collection": self._dependencies.local_collection_name(project_name),
                     "global_collection": self._dependencies.global_collection_name(),
                 }
-                response = apply_abstain(response, request)
-                self._add_default_project_hint(response, request, project_name)
-                return finalize_search_response(response, request)
+                return self._finish_federated(response, request, project_name, degradations)
             response = {
                 "memories": memories,
                 "total": total,
@@ -214,16 +222,15 @@ class MemorySearchService:
                 "side_effects": read_only_side_effects(),
                 "answerability": evaluate(request, memories),
             }
-            response = apply_abstain(response, request)
-            self._add_default_project_hint(response, request, project_name)
-            return finalize_search_response(response, request)
+            return self._finish_federated(response, request, project_name, degradations)
         except Exception as exc:
             if not self._dependencies.is_fallback_grace_error(exc):
                 raise
-            response = await self._dependencies.run_fallback_read(
+            response, degradations = await read_fallback(
+                self._dependencies.run_fallback_read,
                 self._dependencies.fallback_grace_memories_response,
                 "bhm.search.federated",
-                exc,
+                exc, started=started, warmup=warmup,
                 project=project_name,
                 memory_type=request.memory_type,
                 memory_class=getattr(request, "memory_class", None),
@@ -253,6 +260,4 @@ class MemorySearchService:
             }
             response.setdefault("side_effects", read_only_side_effects())
             response.setdefault("answerability", evaluate(request, response.get("memories") or []))
-            response = apply_abstain(response, request)
-            self._add_default_project_hint(response, request, project_name)
-            return finalize_search_response(response, request)
+            return self._finish_federated(response, request, project_name, degradations)

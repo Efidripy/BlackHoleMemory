@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from . import app_core_hit
+from .search_degradation import safe_error_class
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ def _federated_contour_trace(
     recorded = [
         {
             "name": contour.name,
+            **({"error_class": safe_error_class(contour.error)} if contour.error is not None else {}),
             "enabled": True,
             "status": "timed_out" if contour.timed_out else "failed" if contour.error is not None else "completed",
             "duration_ms": app_core_hit._bounded_trace_duration_ms(contour.duration_ms),
