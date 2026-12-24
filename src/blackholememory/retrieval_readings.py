@@ -11,14 +11,19 @@ _CHECKS = re.compile(r"(?im)^(?:checks|проверки):[ \t]*(.{1,1600})$")
 _ISSUE = re.compile(r"(?<![\w.-])[a-z]{2,12}-\d+(?:\.\d+)*(?![\w-]|\.\w)", re.I)
 _UNSAFE = re.compile(
     r"(?i)\b(?:if|unless|expected|pending approval|proposed|planned|should|would|"
-    r"unverified|mock|example|если|ожида\w*|пример|план\w*)\b|\?"
+    r"unverified|mock|example|invalid(?:ated)?|unreliable|incorrect|discarded|not|never|"
+    r"если|ожида\w*|пример|план\w*|не|неверн\w*|недействительн\w*|ошибочн\w*)\b|\?"
 )
 _PASSED = re.compile(
     r"(?i)(?:\d+ focused tests? passed|focused (?:tests? )?\d+ passed|"
     r"\d+ целевых тестов (?:прошли|пройдено))\.?"
 )
 _GRAPH = re.compile(
-    r"(?i)live (?:\d+/\d+ parsed, \d+ errors?, )?\d+ nodes?, \d+ edges?\.?"
+    r"(?i)live (?:(\d{1,12})/(\d{1,12}) parsed, \d+ errors?, )?\d+ nodes?, \d+ edges?\.?"
+)
+_OTHER_SCOPE = re.compile(
+    r"(?i)\b(?:[\w.-]+ (?:metadata )?parsers?|parser (?!matrix\b)|only|"
+    r"вместо|только|парсер\w*|previous|formerly|ранее)\b"
 )
 _TEST_QUERY = re.compile(
     r"(?i)^(?:сколько целевых тестов прошло|how many focused tests passed)\b"
@@ -73,7 +78,12 @@ def check_span(part: str, content: str) -> tuple[int, int] | None:
     if len(done) != 1 or len(checks) != 1 or done[0].end() >= checks[0].start():
         return None
     scope, values = done[0][1].strip(), checks[0][1].strip()
-    if _UNSAFE.search(scope) or _UNSAFE.search(values):
+    if _UNSAFE.search(scope) or _UNSAFE.search(values) or _OTHER_SCOPE.search(values):
+        return None
+    if re.search(
+        r"(?im)^[ \t#>*-]*(?:plans?|examples?|mock|планы?|примеры?|if|если)\b",
+        source[: done[0].start()],
+    ):
         return None
     if graph:
         name = re.escape(graph[1])
@@ -125,5 +135,9 @@ def check_span(part: str, content: str) -> tuple[int, int] | None:
     if len(matches) != 1 or _ISSUE.search(values):
         return None
     match = matches[0]
+    if graph:
+        counts = _GRAPH.fullmatch(match[0].strip())
+        if counts[1] and int(counts[1]) > int(counts[2]):
+            return None
     start = checks[0].start(1) + match.start() + len(match[0]) - len(match[0].lstrip())
     return start, start + len(match[0].strip())

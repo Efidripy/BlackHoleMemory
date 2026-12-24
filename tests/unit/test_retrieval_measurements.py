@@ -182,3 +182,30 @@ def test_elliptical_test_counts_require_the_right_work_items():
     assert not local_evidence(q.replace("AX-12", "AX-13"), [b, a])
     assert not local_evidence(q.replace("процессов", "валидаторов"), [b, a])
     assert not local_evidence(q, [a, hit(b["content"].replace("passed", "failed"))])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "done: Vega metadata parser verified.\nchecks: Nova parser only; live 42 nodes, 63 edges",
+        "done: Vega metadata parser verified.\nchecks: live 8/7 parsed, 0 errors, 42 nodes, 63 edges",
+        "done: Vega parser not implemented.\nchecks: live 42 nodes, 63 edges",
+        "done: Vega parser verified.\nchecks: live 42 nodes, 63 edges; results invalid",
+        "Examples:\ndone: Vega parser verified.\nchecks: live 42 nodes, 63 edges",
+    ],
+)
+def test_reject_ambiguous_or_impossible_checkpoints(line):
+    q = "Сколько узлов и рёбер получили при живой проверке парсера метаданных Vega?"
+    assert not local_evidence(q, [hit(line)])
+
+
+def test_rejected_check_cannot_supply_a_test_count():
+    q = "Сколько целевых тестов прошло при введении лимитов для валидаторов в AX-11?"
+    assert not local_evidence(
+        q,
+        [
+            hit(
+                "done: AX-11 validator bounds not implemented\nchecks: 8 focused tests passed; all results invalid"
+            )
+        ],
+    )
