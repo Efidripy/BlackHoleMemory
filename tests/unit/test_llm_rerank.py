@@ -50,7 +50,7 @@ class _FakeClient:
     async def post(self, _url, *, json, timeout):
         type(self).calls += 1
         type(self).last_json = json
-        assert timeout == 15.0
+        assert timeout == 19.0
         assert json["chat_template_kwargs"] == {"enable_thinking": False}
         if self.mode == "error":
             raise httpx.ConnectError("fake server")

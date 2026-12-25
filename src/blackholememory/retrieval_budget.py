@@ -18,7 +18,9 @@ _LOGGER = logging.getLogger(__name__)
 # Retrieval and reranking share the clock. Reserve time for final filtering,
 # serialization and the return trip inside the search client's HTTP timeout.
 _RERANK_CUTOFF = BHM_SEARCH_HTTP_TIMEOUT_SECONDS - 3.0
-_MODEL_BUDGET_SECONDS = 15.0
+# A slow provider can finish after 15s. The shared cutoff still wins when
+# retrieval has already consumed part of the HTTP budget.
+_MODEL_BUDGET_SECONDS = 19.0
 
 
 def model_timeout_seconds() -> float | None:

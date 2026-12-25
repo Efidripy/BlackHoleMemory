@@ -72,8 +72,8 @@ def test_total_cutoff_and_model_cap_are_separate(monkeypatch):
 
     trace = {}
     assert asyncio.run(_run(rank, trace))[0]["id"] == "second"
-    assert trace["deadline_ms"] == 15_000 and trace["reason"] == "ranked"
-    assert 15 < budget._RERANK_CUTOFF < BHM_SEARCH_HTTP_TIMEOUT_SECONDS
+    assert trace["deadline_ms"] == 19_000 and trace["reason"] == "ranked"
+    assert 19 < budget._RERANK_CUTOFF < BHM_SEARCH_HTTP_TIMEOUT_SECONDS
     assert asyncio.run(_run(rank, trace, age=budget._RERANK_CUTOFF - 1.5))[0]["id"] == "second"
     assert 0 < trace["deadline_ms"] <= 1500
     assert asyncio.run(_run(rank, trace, age=budget._RERANK_CUTOFF + 1)) == _hits()
@@ -82,7 +82,7 @@ def test_total_cutoff_and_model_cap_are_separate(monkeypatch):
     assert trace["reason"] == "empty" and len(calls) == 2
 
 
-@pytest.mark.parametrize("configured, expected", [("15", 15), ("2.75", 2.75), ("999", 15)])
+@pytest.mark.parametrize("configured, expected", [("15", 15), ("2.75", 2.75), ("999", 19)])
 def test_model_and_outer_deadline_share_one_cap(monkeypatch, configured, expected):
     monkeypatch.setenv("BHM_LLM_RERANK_TIMEOUT_S", configured)
     monkeypatch.setenv("BHM_LLM_RERANK", "1")

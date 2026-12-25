@@ -6,10 +6,18 @@ import asyncio
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from .retrieval_scope import resolve_history_scope
-from .retrieval_event_intent import documented_event
+from .retrieval_clause_sources import (
+    clause_queries,
+    protect_pair,
+    reference_candidate,
+    same_passage,
+    usable,
+)
+from .retrieval_event_intent import documented_event, event_wording
 from .retrieval_structured import structured_evidence
 from .retrieval_references import references, revisions
 from .retrieval_check_evidence import check_evidence
@@ -31,7 +39,6 @@ from .retrieval_language import _concepts, _words
 from .retrieval_history_noise import knowledge_first
 from .retrieval_supporting import _valid_grade, supporting_answer
 from .retrieval_clauses import (
-    _eligible,
     clause_candidate,
     local_evidence,
     rank_clause,
@@ -40,7 +47,7 @@ from .retrieval_clauses import (
 )
 
 _LOG = logging.getLogger(__name__)
-_CLAUSE_BUDGET = 2.8
+_CLAUSE_BUDGET = 4.0
 
 
 _PAST = re.compile(
@@ -202,7 +209,9 @@ def historical_question(query: str) -> bool:
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
     parts = [part.casefold().replace("ё", "е") for part in split_parts(query)]
-    if not _PRESENT.search(text) and documented_event(text, parts, dated=month):
+    if not _PRESENT.search(event_wording(text)) and documented_event(
+        text, parts, dated=month
+    ):
         return True
     if _past_event(text, parts, anchored):
         return True
@@ -477,7 +486,7 @@ async def lookup_parts(
         for part, position in zip(parts, coverage["positions"], strict=True)
         if position is None and len(part.split()) >= 2
     ][:2]
-    budget = min(_CLAUSE_BUDGET, 6.5 - (time.perf_counter() - started))
+    budget = min(_CLAUSE_BUDGET, 9.0 - (time.perf_counter() - started))
     if not missing or budget <= 0:
         if diagnostics is not None:
             diagnostics.extend(
@@ -485,10 +494,12 @@ async def lookup_parts(
             )
         return {}
 
+    searches = clause_queries(parts)
+
     async def lookup(part):
         try:
             result = await search(
-                part,
+                searches[part],
                 project,
                 limit=8,
                 offset=0,
@@ -498,7 +509,7 @@ async def lookup_parts(
                 include_rerank=False,
             )
             rows, _ = result
-            return rank_clause(part, project, rows), "completed"
+            return rank_clause(searches[part], project, rows), "completed"
         except TimeoutError:
             return [], "timed_out"
         except Exception as exc:
@@ -580,33 +591,41 @@ def review_pool(query, project, hits, batches):
 
     positions = {key(row): i for i, row in enumerate(hits)}
     chosen = {}
-    for part in [p for p in split_parts(query) if p in batches][:2]:
+    priorities = {}
+    now = datetime.now(timezone.utc)
+    for side, part in enumerate([p for p in split_parts(query) if p in batches][:2]):
         count = 0
-        for index, row in enumerate(batches.get(part, [])[:3]):
+        for index, row in enumerate(batches.get(part, [])[:8]):
             identity = key(row)
             if (
                 not identity
                 or identity in chosen
-                or not clause_candidate(part, row, index, project)
+                or not usable(row, project, now)
+                or not (
+                    clause_candidate(part, row, index, project)
+                    or reference_candidate(part, row)
+                )
             ):
                 continue
             pos = positions.get(identity)
             if pos is not None:
                 original = hits[pos]
-                if not _eligible(original, project) or (
-                    original.get("metadata") or {}
-                ).get("reviewed_relevance"):
+                if not usable(original, project, now) or not same_passage(
+                    original, row
+                ):
                     continue
                 if pos >= 3:
                     chosen[identity] = original
             else:
                 chosen[identity] = _unscored(row)
+            if identity in chosen:
+                priorities[identity] = (count, side)
             count += 1
             if count >= 2:
                 break
     if not chosen:
         return hits
-    pool = list(chosen.values()) + [
+    pool = [chosen[k] for k in sorted(chosen, key=priorities.get)] + [
         row for row in hits[3:] if _project(row) == project and key(row) not in chosen
     ]
     order = iter(pool)
@@ -629,7 +648,7 @@ def merge_parts(query, project, hits, batches):
         if position is None and batches.get(part)
     ]
     if not missing:
-        return ordered
+        return protect_pair(query, project, ordered, batches)
 
     def identity(hit):
         return (hit.get("metadata") or {}).get("source_id") or hit.get("id")
@@ -638,6 +657,7 @@ def merge_parts(query, project, hits, batches):
     seen = set(existing)
     extra = []
     alternatives = []
+    now = datetime.now(timezone.utc)
     for part in missing:
         batch = batches[part]
         candidate = None
@@ -647,20 +667,19 @@ def merge_parts(query, project, hits, batches):
             if (
                 not key
                 or meta.get("project") != project
-                or meta.get("no_direct_answer")
+                or not usable(hit, project, now)
             ):
                 continue
             original = existing.get(key, hit)
-            grade = (original.get("metadata") or {}).get("llm_rerank_score")
-            allowed = grade is None or (type(grade) in (int, float) and 4 < grade <= 10)
+            allowed = usable(original, project, now) and same_passage(original, hit)
             if (
-                index < 4
-                and candidate is None
+                candidate is None
                 and allowed
                 and key not in alternatives
                 and (
-                    _local_candidate(part, hit)
+                    (index < 4 and _local_candidate(part, hit))
                     or clause_candidate(part, hit, index, project)
+                    or reference_candidate(part, hit)
                 )
             ):
                 candidate = key
@@ -745,7 +764,7 @@ def merge_parts(query, project, hits, batches):
             else:
                 ranked.insert(slot, row)
             locked.add(min(slot, len(ranked) - 1))
-    return ranked
+    return protect_pair(query, project, ranked, batches)
 
 
 def finalize_scope(response: dict, history, inferred: bool) -> dict:

@@ -43,6 +43,28 @@ _CODE_NAME = re.compile(
     r"|[A-Za-z]{3,}\d+[A-Za-z][A-Za-z0-9]{1,32}"
     r"|[a-z]{2,}(?:[A-Z][a-z]+){2,})(?![\w-])"
 )
+_REFERENCE_RANGE = re.compile(
+    r"(?<![\w.+/-])(?P<stem>[A-Za-z]{2,12}-|[A-Za-z]{1,8}[0-9]{1,6}\.)"
+    r"(?P<first>[0-9]{1,8})"
+    r"(?:(?:[-–—]|\.\.)(?P=stem)|(?P<short>\.\.))"
+    r"(?P<last>[0-9]{1,8})(?![\w+/-]|\.[\w.])"
+)
+
+
+def _separate_endpoints(text: str) -> str:
+    """Expose only written endpoints to the existing whole-reference parser."""
+    if not any(mark in text for mark in ("..", "-", "–", "—")):
+        return text
+
+    def separate(match: re.Match[str]) -> str:
+        stem, first, last = match["stem"], match["first"], match["last"]
+        # A bare number inherits only an unambiguous work-item prefix.
+        # Never complete abbreviated digits or infer a dotted version.
+        if match["short"] and (not stem.endswith("-") or len(first) != len(last)):
+            return match[0]
+        return f"{stem}{first} {stem}{last}"
+
+    return _REFERENCE_RANGE.sub(separate, text)
 
 
 def _text(item: Mapping[str, Any]) -> str:
@@ -66,9 +88,24 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     """Check all literal names, including two-part PascalCase product names."""
     if len(query) > 512:
         return False
+    quoted = {value.casefold() for value in _QUOTED_NAME.findall(query)}
+    for match in _REFERENCE_RANGE.finditer(query):
+        if (
+            match.start()
+            and query[match.start() - 1] in '"«“\x60'
+            and query[match.end() : match.end() + 1] in ('"', "»", "”", "\x60")
+        ):
+            literal = match[0].casefold()
+            if not any(
+                item[0].casefold() == literal
+                for hit in memories
+                for item in _REFERENCE_RANGE.finditer(_text(hit))
+            ):
+                return True
+    query = _separate_endpoints(query)
     requested = set(references(query))
     if requested and not requested.issubset(
-        name for hit in memories for name in references(_text(hit))
+        name for hit in memories for name in references(_separate_endpoints(_text(hit)))
     ):
         return True
     # Already validated references must not be reinterpreted as a
@@ -82,7 +119,6 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
         "blackholememory"
     }
     identifiers.update(name.casefold() for name in _CODE_NAME.findall(query))
-    quoted = {value.casefold() for value in _QUOTED_NAME.findall(query)}
     # Product-like hyphenated names must occur as a whole. A match for
     # either component alone can otherwise be mistaken for a known subject.
     for name in _COMPOUND.findall(query):

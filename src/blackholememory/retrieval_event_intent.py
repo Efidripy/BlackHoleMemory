@@ -38,16 +38,73 @@ _PAST = re.compile(
     r"входил|включал|поддержал|появил|показал|предусматривал)[аои]?(?:ся|сь)?)\b"
 )
 _ASK = re.compile(
-    r"\b(?:what|why|which|when|where|how|who|что|как\w*|сколько|"
+    r"\b(?:what|why|which|when|where|how|who|что|кто|как\w*|сколько|"
     r"насколько|почему|зачем|когда|где|чем|откуда)\b"
 )
 _TASK = re.compile(r"[a-z]{2,12}-\d+(?:\.\d+){0,3}[a-z]?")
+_NAME = re.compile(r"\b\w+(?:[-.]\w+)+\b|`[^`\n]+`")
+_DESTINATION = re.compile(
+    r"\b(?:занесли|внесли|записали|перенесли|добавили) в актуальн(?:ые|ую|ый) "
+    r"(?=документ\w*|отчет\w*|реестр\w*|таблиц\w*|сводк\w*)"
+)
+_COMPLETED = re.compile(
+    r"\b(?:(?:рекомендовал|посоветовал|предложил|трактовал|интерпретировал|"
+    r"обработал|выполнил|потребовал|требовал|упоминал|описывал|приводил|"
+    r"перечислил|подтвердил|зафиксировал|записал|выдал|дал|отметил|сообщил|"
+    r"отразил|объяснил|сопровождал)[аои]?(?:ся|сь)?|(?:произо|про)ш(?:ел|л[аои])|"
+    r"занесли|внесли|привели|вошли|сочли|нашли|принесли|"
+    r"passed|failed|fed|accompanied|followed|preceded|happened|"
+    r"returned|reported|recorded|completed|ran|gave|took|showed|found)\b"
+)
+_NON_PAST = re.compile(
+    r"\b(?:is|are|does|do|can|must|needs?|requires?|remains?|going to|what to|where to|"
+    r"можно|надо|нужн\w*|предстоит|работает|требуется|остается|"
+    r"действует|показывает|содержит|возвращает|доступ(?:ен|на|но|ны)|qualif(?:y|ies)|"
+    r"как (?:теперь )?[а-я]+ти|где [а-я]+ти)\b"
+)
+_ATTRIBUTIVE = re.compile(
+    r"\b(which|how many|the|of|about|for|all|any) "
+    r"(?:[a-z]+ly )?(?:passed|failed|reported|recorded|completed|returned) "
+    r"(?!(?:after|before|during|on|in|at|with|under|for|when|by|because|from|without)\b)(?=[a-z])"
+)
+
+
+def event_wording(text: str) -> str:
+    """Keep identifier components and destinations out of temporal cues."""
+    wording = _NAME.sub(" ", text)
+    return _DESTINATION.sub(" ", wording) if _COMPLETED.search(wording) else text
+
+
+def _completed_question(text: str, parts: list[str]) -> bool:
+    # A leading prepositional phrase may be split off as a separate part.
+    # Only skip it if it names a work item and contains no question.
+    clauses = parts or [text]
+    if (
+        len(clauses) > 1
+        and re.match(r"^(?:with|under|for|in)\b", clauses[0])
+        and references(clauses[0])
+        and not _ASK.search(clauses[0])
+        and text.startswith(clauses[0] + ",")
+    ):
+        clauses = clauses[1:]
+    # "How many failed tests" describes tests. "How many tests failed"
+    # asks for an event. Only the latter establishes a past predicate.
+    wording = [_ATTRIBUTIVE.sub(r"\1 ", _NAME.sub(" ", clause)) for clause in clauses]
+    if _NON_PAST.search(text) or not any(_COMPLETED.search(p) for p in wording):
+        return False
+    return all(
+        _ASK.search(p) and (_COMPLETED.search(p) or _PAST.search(p)) for p in wording
+    )
 
 
 def documented_event(text: str, parts: list[str], *, dated: bool) -> bool:
     """Input is normalized. The caller handles explicit scope and present intent."""
-    if not _ASK.search(text) or _INSTRUCTION.search(text):
+    # "перед тем, как ..." introduces the purpose of a past recommendation.
+    prompt = re.sub(r"\bперед тем,? как\b", "перед", text)
+    if not _ASK.search(text) or _INSTRUCTION.search(prompt):
         return False
+    if _completed_question(text, parts):
+        return True
     refs = references(text)
     tasks = [ref for ref in refs if _TASK.fullmatch(ref)]
     if (
