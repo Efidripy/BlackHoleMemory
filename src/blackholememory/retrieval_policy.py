@@ -56,7 +56,17 @@ from .retrieval_clauses import (
 )
 
 _LOG = logging.getLogger(__name__)
-_CLAUSE_BUDGET = 4.0
+_CLAUSE_BUDGET = 8.0
+_CLAUSE_DEADLINE = 9.0
+
+
+def _clause_budget(elapsed: float, missing: int) -> float:
+    """Share one deadline across the queue, parallel lookups and page retry."""
+    if not missing:
+        return 0.0
+    # Leave late requests bounded even when several lookups are queued.
+    allowance = 4.0 + min(missing, 4)
+    return max(0.0, min(_CLAUSE_BUDGET, allowance, _CLAUSE_DEADLINE - elapsed))
 
 
 _PAST = re.compile(
@@ -138,7 +148,7 @@ _CURRENT_REQUEST = re.compile(
 _PAST_RESULT = re.compile(
     r"\b(?:занял[аои]?|вернул[аои]?|прош(?:ел|л[аои])|зафиксировал[аои]?|"
     r"подтвердил[аои]?|завершил[аои]?|сочли|выдал[аои]?|получил[аои]?|"
-    r"разрешал[аои]?|действовал[аои]?|охватывал[аои]?|применял[аои]сь|"
+    r"разрешал[аои]?|действовал[аои]?|охватывал[аои]?|применял[аои]сь|имел[аои]?|"
     r"took|returned|reported|recorded|passed|happened|differed|completed)\b"
 )
 _BARE_OBJECT = re.compile(
@@ -528,7 +538,8 @@ async def lookup_parts(
         for part, position in zip(parts, coverage["positions"], strict=True)
         if position is None and len(part.split()) >= 2
     ]
-    budget = min(_CLAUSE_BUDGET, 9.0 - (time.perf_counter() - started))
+    clock = time.perf_counter()
+    budget = _clause_budget(clock - started, len(missing))
     if not missing or budget <= 0:
         if diagnostics is not None:
             diagnostics.extend(
@@ -538,7 +549,7 @@ async def lookup_parts(
 
     searches = clause_queries(parts)
 
-    deadline = time.perf_counter() + budget
+    deadline = clock + budget
     active = asyncio.Semaphore(3)
 
     async def lookup(part, offset):

@@ -127,6 +127,30 @@ def prioritize_revision(query: str, hits: list[dict]) -> list[dict]:
     return hits
 
 
+def _missing_revision(requested: set[str], candidates: list[set[str]], memories: list[dict]) -> bool:
+    missing = requested - set().union(*candidates)
+    if not missing:
+        return False
+    # Accept only an unambiguous Git abbreviation of a full commit in
+    # factual text. Never extend a different abbreviation or a digest.
+    full = {
+        match[1].lower()
+        for row in memories[:7]
+        for match in re.finditer(
+            r"\b(?:commit|revision|коммит\w*|ревизи\w*|(?:re)?built from|git head)"
+            r"[ \t:=]+([a-f0-9]{40})(?![\w-])",
+            strip_questions(str(row.get("content") or row.get("memory") or "")[:16384]),
+            re.I,
+        )
+    }
+    page = {word for row in candidates for word in row if re.fullmatch("[a-f0-9]{40}", word)}
+    for key in missing:
+        matches = {word for word in page if word.startswith(key)}
+        if not 7 <= len(key) <= 12 or len(matches) != 1 or not matches <= full:
+            return True
+    return False
+
+
 def assess_text(query: str, memories: list[dict]) -> TextEvidence:
     terms = _tokens(query)
     candidates = [_record_tokens(item) for item in memories]
@@ -151,7 +175,7 @@ def assess_text(query: str, memories: list[dict]) -> TextEvidence:
         len(informative & pool) / len(informative) if informative else 0.0,
         identifiers <= first,
         anchor and terms <= first,
-        bool(requested) and not requested.issubset(set().union(*candidates)),
+        bool(requested) and _missing_revision(requested, candidates, memories),
         conflicted,
     )
 

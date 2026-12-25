@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Mapping
 
 from .retrieval_evidence import _tokens, strip_questions
-from .retrieval_references import release_labels
+from .retrieval_references import references, release_labels
 from .temporal_contract import temporal_timestamp
 from .retrieval_language import _concepts, _words, _GENERIC, _PART
 
@@ -162,6 +162,7 @@ class TimeIntent:
     comparison: bool
     why: bool
     as_of: bool
+    benchmark: tuple[str, str, str, tuple[str, ...]] | None = None
 
 
 def _dates(text: str) -> tuple[date, ...]:
@@ -229,7 +230,47 @@ def parse_time(query: str) -> TimeIntent | None:
     for pattern in (_CURRENT, _PAST, _WHY, _CHANGE, _COMPARE, _ASOF, _BOUND):
         stripped = pattern.sub(" ", stripped)
     topics = frozenset(t for t in _tokens(stripped) if t not in _SKIP and len(t) >= 3)
-    return TimeIntent(intent, dates, versions, topics, comparison, why, as_of)
+    benchmark = None
+    if intent == "past" and re.search(r"\bwhat was\b", text):
+        counts = re.findall(r"\b(\d{1,3}(?:,\d{3})+|\d+) (calls|requests)\b", text)
+        metrics = re.findall(r"\bp\d{2,3}\b", text)
+        if len(counts) == len(metrics) == 1:
+            benchmark = (counts[0][0].replace(",", ""), counts[0][1], metrics[0], references(text))
+    return TimeIntent(intent, dates, versions, topics, comparison, why, as_of, benchmark)
+
+
+def _recorded_benchmark(intent: TimeIntent, content: str) -> bool:
+    if not intent.benchmark:
+        return False
+    count, unit, metric, requested = intent.benchmark
+    if len(re.findall(r"\bbenchmark\b", content, re.I)) != 1:
+        return False
+    pattern = re.compile(
+        rf"\bbenchmark[: ]+{count} {unit}\b"
+        rf"(?:[ ,\t]+p\d{{2,3}}\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:ms|s|us|µs)){{0,5}}"
+        rf"[ ,\t]+{metric}\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:ms|s|us|µs)\b",
+        re.I,
+    )
+    match = pattern.search(content)
+    if not match:
+        return False
+    sentence = re.split(r"[.!?;\n]\s+", content[:match.start()])[-1].casefold()
+    if re.search(r"\b(?:planned|future|example|sample|target|expected|proposed|mock|not|failed)\b", sentence):
+        return False
+    subjects = intent.topics - {metric, unit, "latency", "across", "benchmark", "requests", "calls"}
+    subjects = {s for s in subjects if not s.isdecimal()}
+    if not requested and subjects and subjects <= _tokens(sentence):
+        return True
+    # A single work-item receipt can report a completed run after its title.
+    # Require the task number, subject and explicit completion in that receipt.
+    lead = content[:match.start()].casefold()
+    tasks = references(re.sub(r"\bsha-(?:1|224|256|384|512)\b", " ", lead))
+    return bool(
+        len(tasks) == 1 and lead.startswith(tasks[0] + " ")
+        and tasks == requested
+        and len(subjects & _tokens(_PART.split(lead, maxsplit=1)[0])) >= 2
+        and re.search(r"\b(?:passed|pass)[, :\t]+$", sentence)
+    )
 
 
 def compact_time_evidence(metadata: Mapping[str, Any]) -> dict | None:
@@ -331,6 +372,7 @@ def _match(
     overlap = _topic_overlap(
         intent.topics - {"codename"} if release_name else intent.topics, text
     )
+    dated_lead = False
     if release_name:
         # A translated release attribute must belong to the requested
         # version, not an unrelated line in a change log.
@@ -339,6 +381,15 @@ def _match(
             r"\b(?:codename|кодовое имя)\b", lead
         ):
             overlap += 1
+            # Later change-log entries can name older releases. Only the
+            # release sentence itself may bind a codename to a specific day.
+            dated_lead = bool(
+                not intent.as_of
+                and not intent.comparison
+                and len(intent.dates) == 1
+                and _dates(_NAMED_DAY.sub(_normalize_day, lead)) == intent.dates
+                and re.search(r"\b(?:released|вышел|выпущен[ао]?)\b", lead)
+            )
     translated = None
     if intent.topics and not overlap:
         translated = _translated_release(intent, content)
@@ -396,7 +447,7 @@ def _match(
             # date from one event and a version from a different event.
             if not {intent.dates[0], intent.versions[0]} <= markers:
                 return None
-            if len(tokens) > 1 or (not intent.as_of and len(dates) > 1):
+            if not dated_lead and (len(tokens) > 1 or (not intent.as_of and len(dates) > 1)):
                 return None
         if markers & tokens and not markers & set(intent.dates):
             basis, stamp = "version_mention", None
@@ -414,7 +465,7 @@ def _match(
             return None
     elif intent.intent == "past" and end and end <= now:
         basis, stamp = "valid_to", end
-    elif intent.intent == "past" and past:
+    elif intent.intent == "past" and (past or (overlap >= 3 and _recorded_benchmark(intent, content))):
         basis = "historical_statement"
     elif (
         intent.intent == "past"

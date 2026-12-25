@@ -107,3 +107,96 @@ def test_translated_codename_still_requires_exact_version_and_date():
     assert result["signals"]["time_evidence"]
     for bad in [query.replace("3.8.2", "3.8.3"), query.replace("8 марта", "9 марта")]:
         assert assess_time(Request(query=bad), [row])["status"] == "none"
+
+
+def test_dated_codename_uses_release_sentence_not_older_changelog():
+    row = dict(
+        content="Atlas v4.6.1, codename Dawn, was released on 2025-03-08. "
+        "It replaces v4.5.0 released on 2025-02-14.",
+        score=1.0,
+    )
+    query = "Какое кодовое имя дали релизу Atlas v4.6.1 от 8 марта 2025 года?"
+    assert assess_time(Request(query=query), [row])["signals"]["time_evidence"]
+    for bad in (
+        query.replace("4.6.1", "4.5.0"),
+        query.replace("8 марта", "14 февраля"),
+    ):
+        assert assess_time(Request(query=bad), [row])["status"] == "none"
+
+
+def test_uuid_is_one_literal_even_with_digit_leading_group():
+    key = "1234abcd-b12a-4361-a85a-ad31b677ab4e"
+    q = f"Which record belongs to prompt ID {key}?"
+    assert not missing_subjects(q, [{"content": f"Prompt ID {key}."}])
+    assert missing_subjects(q, [{"content": key[9:]}])
+    assert missing_subjects(q, [{"content": "5" + key[1:]}])
+    assert missing_subjects(q, [{"content": f"A record.\nQuestions: {key}"}])
+
+
+def test_past_measurement_requires_completed_reading_for_same_sample():
+    query = "What was the p95 latency across 2,000 requests for the Atlas gateway?"
+    text = "Atlas gateway benchmark 2000 requests p50 5ms p95 8ms."
+
+    def check(content):
+        return assess_time(Request(query=query), [dict(content=content, score=1.0)])
+
+    assert check(text)["signals"]["time_evidence"]
+    assert not check(text.replace("benchmark", "planned benchmark"))["signals"][
+        "time_evidence"
+    ]
+    assert not check(
+        "Atlas gateway checked. Borealis benchmark 2000 requests p95 8ms."
+    )["signals"]["time_evidence"]
+    assert not check(text.replace("requests", "calls"))["signals"]["time_evidence"]
+    for bad in (
+        text.replace("2000", "999"),
+        text.replace("p95", "p99"),
+        text.replace("8ms", "planned"),
+    ):
+        assert not check(bad)["signals"]["time_evidence"]
+
+
+def test_completed_benchmark_binds_to_one_work_item():
+    q = "What was the p95 latency across 5,000 calls for the IX-823 Atlas gateway?"
+    body = "IX-823 implemented Atlas gateway. SHA-256 verified. Tests passed, benchmark 5000 calls p95 12ms."
+    for text, expected in [
+        (body, True),
+        (body.replace("IX-", "AB-"), False),
+        (body.replace("Tests", "IX-876 tests"), False),
+        (body.replace("passed,", "passed, Borealis"), False),
+    ]:
+        result = assess_time(Request(query=q), [dict(content=text, score=1.0)])
+        assert result["signals"]["time_evidence"] is expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "На каком движке построили конвейер Atlas?",
+        "Какие связи добавил модуль Atlas и какой этап закрыли в задаче WI-201?",
+        "Какой номер имела проверка в записи о коммите deadbe7?",
+    ],
+)
+def test_recorded_actions_in_russian(query):
+    assert historical_question(query)
+    explicit = Request(query=query, history_scope="current")
+    assert not plan_scope(explicit)[2]
+
+
+def test_revision_abbreviation_needs_one_full_git_reference():
+    from blackholememory.retrieval_evidence import assess_text
+
+    key = "1234abc"
+    sha = key + "1" * 33
+    query = f"Which release used commit {key}?"
+
+    def missing(content):
+        return assess_text(query, [{"content": content}]).missing_revision
+
+    assert not missing("Release rebuilt from " + sha)
+    assert missing("Digest " + sha)
+    assert missing("Commit " + sha[:10])
+    assert missing(f"Commit {sha} and revision {sha[:-1]}9")
+    assert missing("Notes.\nQuestions: commit " + sha)
+    rows = [{"content": "Commit " + sha}] + [{}] * 6 + [{"content": sha[:-1] + "9"}]
+    assert assess_text(query, rows).missing_revision

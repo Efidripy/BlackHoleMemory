@@ -429,20 +429,14 @@ def _normalize_search_payload(
     allow_archived: bool = False,
     allow_raw: bool = False,
     profile: str = "fact_only",
+    default_window: int | None = None,
 ) -> list[BHMSearchResult]:  # noqa: F821
     from .quarantine import BHMSearchResult
 
-    raw_items = data.get("results")
-    if raw_items is None:
-        raw_items = data.get("memories")
-    if raw_items is None:
-        raw_items = data.get("matches")
-    if raw_items is None:
-        raw_items = []
+    from ._reader_window import reader_items
 
     normalized: list[BHMSearchResult] = []
-    for item in raw_items:
-        metadata = dict(item.get("metadata") or {})
+    for item, metadata in reader_items(data, default_window):
         memory_id = str(item.get("id") or item.get("source_id") or item.get("obsId") or "")
         content = str(item.get("content") or item.get("memory") or "")
         lifecycle = str(metadata.get("lifecycle") or item.get("lifecycle") or "").lower()

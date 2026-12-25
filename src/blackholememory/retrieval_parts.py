@@ -517,21 +517,29 @@ def evidence_window(result: dict, memories: list[dict]) -> dict:
     """Describe the smallest useful reader prefix. Never alter the API page."""
     signals = result.get("signals") or {}
     parts = signals.get("parts")
-    if not parts or result.get("status") == "none":
+    flags = ("open_temporal_conflict", "possible_conflict")
+    conflict = any(signals.get(k) for k in flags)
+    if (not parts and not conflict) or result.get("status") == "none":
         return result
     available = min(len(memories), 7)
-    positions = parts["positions"]
+    parts = parts or {}
+    positions = parts.get("positions", [])
     # A passage located by a name is a reason to read further, not proof.
     # Never label a clause verified from a source outside the visible prefix.
     located = parts.get("candidate_positions", positions)
     required = max((p for p in located if p), default=0)
     if not all(positions):
         required = max(required, 5 if len(positions) == 2 else 7)
+    if conflict:
+        # A single marked record does not locate the opposing account.
+        # In that case read the whole bounded prefix, even for a simple query.
+        marked = [
+            i for i, row in enumerate(memories[:available], 1)
+            if any(row.get(k) or (row.get("metadata") or {}).get(k) for k in flags)
+        ]
+        required = max(required, marked[-1] if len(marked) >= 2 else available)
     size = min(available, 3 if required <= 3 else 5 if required <= 5 else 7)
     missing = [i for i, pos in enumerate(positions, 1) if not pos or pos > size]
-    conflict = any(
-        signals.get(k) for k in ("open_temporal_conflict", "possible_conflict")
-    )
     window = {
         "size": size,
         "missing_parts": missing,

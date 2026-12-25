@@ -20,6 +20,9 @@ _QUESTION = re.compile(
 )
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
 _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{1,48})+\b")
+_UUID = re.compile(
+    r"(?<![\w-])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![\w-])", re.I
+)
 # Only an inflected common noun may be detached from a product name.
 _RU_DESCRIPTOR = re.compile(
     r"([A-Z][A-Za-z]{1,48}\d{0,8})-"
@@ -89,6 +92,15 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     """Check all literal names, including two-part PascalCase product names."""
     if len(query) > 512:
         return False
+    # A UUID beginning with a digit can otherwise be parsed as a shorter
+    # hyphenated product name starting at its second group.
+    uuids = {token.lower() for token in _UUID.findall(query)}
+    if uuids:
+        if not uuids.issubset(
+            token.lower() for hit in memories for token in _UUID.findall(_text(hit))
+        ):
+            return True
+        query = _UUID.sub(" ", query)
     quoted = {value.casefold() for value in _QUOTED_NAME.findall(query)}
     for match in _REFERENCE_RANGE.finditer(query):
         if (

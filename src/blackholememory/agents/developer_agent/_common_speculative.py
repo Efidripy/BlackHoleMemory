@@ -14,14 +14,13 @@ from blackholememory.runtime_endpoints import endpoint_url
 
 from ._common_base import (
     _bounded_httpx_json,
-    _hard_limit_text,
     _maybe_await,
     _normalize_search_payload,
     _read_bhm_env,
 )
 
 
-SPECULATIVE_RAG_SEARCH_LIMIT = 3
+SPECULATIVE_RAG_SEARCH_LIMIT = 7
 
 
 SPECULATIVE_RAG_TEXT_LIMIT = 1000
@@ -223,31 +222,23 @@ async def _execute_speculative_bhm_search(payload: dict[str, Any]) -> Any:
 
 def _coerce_speculative_search_results(data: Any) -> list:
     if isinstance(data, list):
-        return _normalize_search_payload({"memories": data}, profile="fact_only")
+        data = {"memories": data}
     if isinstance(data, dict):
-        return _normalize_search_payload(data, profile="fact_only")
+        return _normalize_search_payload(data, profile="fact_only", default_window=3)
     return []
 
 
 def _format_speculative_memory_block(results: list) -> str:
-    facts: list[str] = []
-    for result in results[:SPECULATIVE_RAG_SEARCH_LIMIT]:
-        content = " ".join(str(getattr(result, "content", "") or "").split())
-        if not content:
-            continue
-        facts.append(f"- {PROACTIVE_MEMORY_FACT_LABEL} {len(facts) + 1}: {content}")
+    from ._reader_window import render_sources
 
-    if not facts:
-        return ""
-
-    block = "\n".join(
-        [
-            PROACTIVE_MEMORY_INJECTION_HEADER,
-            PROACTIVE_MEMORY_INJECTION_DESCRIPTION,
-            *facts,
-        ]
+    return render_sources(
+        results[:SPECULATIVE_RAG_SEARCH_LIMIT],
+        heading=PROACTIVE_MEMORY_INJECTION_HEADER,
+        intro=PROACTIVE_MEMORY_INJECTION_DESCRIPTION,
+        fact_label=PROACTIVE_MEMORY_FACT_LABEL,
+        text_limit=SPECULATIVE_RAG_TEXT_LIMIT,
     )
-    return _hard_limit_text(block, SPECULATIVE_RAG_TEXT_LIMIT)
+
 
 
 async def prefetch_speculative_context(state: dict) -> str:
