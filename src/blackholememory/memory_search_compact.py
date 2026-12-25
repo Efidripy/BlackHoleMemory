@@ -8,6 +8,8 @@ from typing import Any, Mapping
 from .retrieval_snippets import evidence_snippet
 from .retrieval_routing import classify_query
 from .retrieval_time import compact_time_evidence
+from .retrieval_result_annotations import annotate_page
+
 
 def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict:
     """Remove large metadata while retaining useful search context."""
@@ -30,7 +32,12 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
         metadata = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
         content = item.get("content", item.get("memory", ""))
         limit = max(int(snippet_chars), 1)
-        snippet, has_more = evidence_snippet(content, query, limit, refs, len(memories) + 1)
+        position = len(memories) + 1
+        passage = item.get("session_passage")
+        selected = refs
+        if passage and not any(isinstance(r, Mapping) and r.get("position") == position for r in refs):
+            selected = [dict(passage, position=position)]
+        snippet, has_more = evidence_snippet(content, query, limit, selected, position)
         channels = item.get("fusion_channels", metadata.get("fusion_channels", [])) or []
         projected = {
             "id": item.get("id"),
@@ -46,6 +53,9 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
             "lifecycle": item.get("lifecycle", metadata.get("lifecycle")),
             "has_more": has_more,
         }
+        for field in ("record_time", "session_passage"):
+            if field in item:
+                projected[field] = item[field]
         for timestamp in ("updated_at", "observed_at"):
             if item.get(timestamp) is not None or metadata.get(timestamp) is not None:
                 projected[timestamp] = item.get(timestamp, metadata.get(timestamp))
@@ -65,7 +75,7 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
         memories.append(projected)
     compact["memories"] = memories
     retrieval = response.get("retrieval") if isinstance(response.get("retrieval"), Mapping) else {}
-    compact["retrieval"] = {key: retrieval[key] for key in ("mode", "local_collection", "global_collection", "duration_ms", "returned_by_route") if key in retrieval}
+    compact["retrieval"] = {key: retrieval[key] for key in ("mode", "local_collection", "global_collection", "duration_ms", "returned_by_route", "history_retry", "history") if key in retrieval}
     compact.update(side_effects=response.get("side_effects", {}), detail="compact")
     return compact
 
@@ -109,6 +119,7 @@ def apply_abstain(response: dict, request: Any) -> dict:
 
 
 def finalize_search_response(response: dict, request: Any) -> dict:
+    annotate_page(response)
     if "suggested_source" not in response:
         query = getattr(request, "query", None)
         if query is None and isinstance(request, Mapping):

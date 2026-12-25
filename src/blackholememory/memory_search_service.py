@@ -9,6 +9,8 @@ from typing import Any, Awaitable, Callable
 
 from .retrieval_query_plan import build_retrieval_query_plan
 from .retrieval_policy import evaluate, finalize_scope, plan_scope
+from .retrieval_history_retry import search_with_history
+from .retrieval_scope import resolve_history_scope
 from .memory_search_compact import apply_abstain, finalize_search_response
 from .memory_search_multiproject import execute_multiproject_search
 from .retrieval_rank_tuning import search_include_global_enabled
@@ -117,7 +119,7 @@ class MemorySearchService:
         started, warmup = time.perf_counter(), True
         try:
             await self._dependencies.ensure_provider_warmup_ready()
-            started, warmup = time.perf_counter(), False
+            warmup = False
             federated_kwargs = {
                 "limit": request.limit,
                 "offset": request.offset,
@@ -137,13 +139,15 @@ class MemorySearchService:
                 "include_logs": request.include_logs,
                 "include_historical": history.include_historical, "include_global": not inferred and search_include_global_enabled(),
             }
-            if history.freshness_days is not None:
-                federated_kwargs["freshness_days"] = history.freshness_days
-            federated_result = await self._dependencies.federated_search(
-                request.query,
-                project_name,
-                **federated_kwargs,
+            federated_result, retry = await search_with_history(
+                self._dependencies, request, project_name, federated_kwargs, started
             )
+            extra = {"history_retry": retry} if retry else {}
+            if retry and retry["status"] == "selected":
+                history, inferred = resolve_history_scope("all"), True
+                request = request.model_copy(update={"history_scope": "all", "include_historical": True})
+                extra["history"] = {"scope": "all", "inferred": True}
+                retry["continuation"] = {"history_scope": "all", "project": project_name}
             hits, total = federated_result
             elapsed_ms = (time.perf_counter() - started) * 1000.0
             trace = getattr(federated_result, "contour_trace", None)
@@ -156,14 +160,9 @@ class MemorySearchService:
                 duration_ms=elapsed_ms,
                 include_global=not inferred and search_include_global_enabled(),
                 include_graph_expansion=not history.include_historical,
-                typed_filter_requested=(
-                    getattr(request, "memory_class", None) is not None
-                    or getattr(request, "event_role", None) is not None
-                ),
-                temporal_filter_requested=any(
-                    getattr(request, field, None) is not None
-                    for field in ("as_of", "valid_from", "valid_to")
-                ) or bool(getattr(request, "include_temporal_unknown", False)),
+                # Typed and temporal requests already returned through SQLite.
+                typed_filter_requested=False,
+                temporal_filter_requested=False,
                 contour_trace=trace,
             )
             memories = [self._dependencies.serialize_vector_hit(item) for item in hits]
@@ -174,6 +173,7 @@ class MemorySearchService:
                 response["answerability"] = evaluate(request, response.get("memories") or [])
                 response["retrieval"] = {
                     "mode": "federated-empty-live-fallback",
+                    **extra,
                     "local_collection": self._dependencies.local_collection_name(project_name),
                     "global_collection": self._dependencies.global_collection_name(),
                 }
@@ -214,6 +214,7 @@ class MemorySearchService:
                 },
                 "retrieval": {
                     "mode": "federated",
+                    **extra,
                     "ranking": "rrf-hybrid",
                     "local_collection": self._dependencies.local_collection_name(project_name),
                     "global_collection": self._dependencies.global_collection_name(),

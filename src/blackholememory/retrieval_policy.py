@@ -235,12 +235,12 @@ def historical_question(query: str) -> bool:
     )
 
 
-def plan_scope(request: Any):
+def explicit_scope(request: Any) -> bool:
     """Keep caller scope, explicit exclusions and structured time filters authoritative."""
     scope = getattr(request, "history_scope", None)
     historical = getattr(request, "include_historical", None)
     days = getattr(request, "freshness_days", None)
-    explicit = (
+    return (
         scope is not None
         or historical is not None
         or days is not None
@@ -259,8 +259,14 @@ def plan_scope(request: Any):
             )
         )
     )
+
+
+def plan_scope(request: Any):
+    scope = getattr(request, "history_scope", None)
+    historical = getattr(request, "include_historical", None)
+    days = getattr(request, "freshness_days", None)
     inferred = (
-        not explicit
+        not explicit_scope(request)
         and hasattr(request, "model_copy")
         and historical_question(request.query)
     )
