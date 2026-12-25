@@ -867,6 +867,8 @@ async def federated_search(
 
     exact_hits, exact_contour = await optional_hits(exact_task)
     alias_hits, alias_contour = await optional_hits(alias_task)
+    if include_rerank:
+        admission.primary_complete()
     combined_results = [*local_hits, *exact_hits, *alias_hits, *global_hits]
     if errors and not combined_results:
         failure = errors[0]

@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Sequence
 
 from .filesystem_boundaries import FilesystemBoundaryError, assert_safe_path
+from .repository_index_formats import PRE_COMMIT_PATH, SPECIAL_LANGUAGES, matches_format
 from .resource_limits import PROCESS_EXECUTION_DEFAULT_TIMEOUT_SECONDS
 from .repository_index_types import (
     RepositoryCandidate,
@@ -114,7 +115,12 @@ def _path_filter_reason(relative: str) -> str | None:
     if name in _GENERATED_NAMES or suffix in _GENERATED_SUFFIXES or name.endswith((".min.js", ".min.css")):
         return "generated"
     kconfig_name = name == "kconfig" or name == "kconfigfile" or name.startswith("kconfig.")
-    if suffix not in _ALLOWED_SUFFIXES and name not in _SPECIAL_TEXT_NAMES and not kconfig_name:
+    if (
+        suffix not in _ALLOWED_SUFFIXES
+        and name not in _SPECIAL_TEXT_NAMES
+        and not kconfig_name
+        and relative != PRE_COMMIT_PATH
+    ):
         return "unsupported-type"
     return None
 
@@ -122,26 +128,12 @@ def _path_filter_reason(relative: str) -> str | None:
 def _language_for_path(relative: str) -> str:
     path = PurePosixPath(relative)
     name = path.name.casefold()
-    if name == "dockerfile":
-        return "dockerfile"
-    if name == "makefile":
-        return "makefile"
-    if name == "justfile":
-        return "justfile"
-    if name == "cmakelists.txt":
-        return "cmake"
-    if name == "meson.build":
-        return "meson"
-    if name in {"go.mod", "go.sum"}:
-        return "gomod"
-    if name == "kconfig" or name == "kconfigfile" or name.startswith("kconfig."):
+    if name.startswith("kconfig."):
         return "kconfig"
-    if name == "docker-bake.hcl":
-        return "hcl"
-    if name in {"build", "build.bazel", "workspace"}:
-        return "starlark"
-    if name in {"license", "license.txt"}:
-        return "markdown"
+    if relative == PRE_COMMIT_PATH:
+        return SPECIAL_LANGUAGES[relative]
+    if name in SPECIAL_LANGUAGES:
+        return SPECIAL_LANGUAGES[name]
     return _LANGUAGE_BY_SUFFIX.get(Path(name).suffix.casefold(), "text")
 
 
@@ -152,7 +144,7 @@ def _kind_for_path(relative: str) -> str:
         return "test"
     if lowered.startswith("docs/") or name in {"license", "license.txt"} or Path(name).suffix.casefold() in {".md", ".mdx", ".rst"}:
         return "documentation"
-    if Path(name).suffix.casefold() in {".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg"}:
+    if name == ".dockerignore" or Path(name).suffix.casefold() in {".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg"}:
         return "configuration"
     return "source"
 
@@ -326,6 +318,8 @@ def _read_candidate(root: Path, candidate: RepositoryCandidate) -> tuple[dict[st
         return None, RepositorySkip(path=candidate.path, reason="non-utf8", size_bytes=len(payload))
     if _contains_source_secret_like(content):
         return None, RepositorySkip(path=candidate.path, reason="secret-content", size_bytes=len(payload))
+    if not matches_format(candidate.path, content):
+        return None, RepositorySkip(path=candidate.path, reason="unsupported-type", size_bytes=len(payload))
     return (
         {
             "path": candidate.path,

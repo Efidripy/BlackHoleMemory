@@ -91,6 +91,10 @@ _WORK_OUTCOME = re.compile(
     r"^(?:(?:which|what) (?:[\w-]+ ){1,4}marked (?:the|an?|this|that) |"
     r"how many (?:[\w-]+ ){1,6}qualified for )\w"
 )
+_OPENING = re.compile(
+    r"^(?:who (?:first )?(?:opened|closed|founded|launched|established)|"
+    r"(?:где|когда|почему) (?:впервые )?(?:открыл|закрыл)(?:ся|ась|ось|ись))\b"
+)
 
 
 def recorded_outcome(part: str) -> bool:
@@ -155,6 +159,13 @@ def _completed_question(text: str, parts: list[str]) -> bool:
         ):
             return False
         if _completed_predicate(wording):
+            completed = True
+        elif _OPENING.match(wording):
+            year = datetime.now(timezone.utc).year
+            if future_date(text) or any(
+                int(value) > year for value in re.findall(r"\b[12]\d{3}\b", text)
+            ):
+                return False
             completed = True
         elif recorded_outcome(clause):
             # A reference in one question cannot date an unrelated question.

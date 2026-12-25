@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from .retrieval_admission import clause_allowance
 from .retrieval_scope import resolve_history_scope
 from .retrieval_inflection import display_name_query
 from .retrieval_clause_retry import (
@@ -229,7 +230,8 @@ _YEAR_EVENT = re.compile(
     r"reopened|when did (?:[\w-]+ ){1,8}reopen|who cut|"
     r"(?:собрал|выиграл|победил|проехал|построил|открыл|заработал|перенесл|переехал|"
     r"посадил|провел|успел|отправил|привезл|доставил|принял|выпустил|прожил|"
-    r"перевезл|прижил|основал|создал|закрыл|появил|начал)[аио]?(?:ся|сь)?)\b"
+    r"перевезл|прижил|основал|создал|закрыл|появил|начал|зажгл|стартовал|"
+    r"завершил|финишировал|отправил|прибыл|впервые показал)[аио]?(?:ся|сь)?)\b"
 )
 _CALENDAR_YEAR = re.compile(
     rf"\b(?:(?:in|during|в)(?: (?:{_IN_MONTH}))?|осенью|весной|зимой|летом) "
@@ -259,12 +261,19 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
         _PRESENT, _FUTURE_REQUEST, _CURRENT_REQUEST, _NOT_FINISHED,
     )):
         return False
-    if _PRESENT_ACTION.search(re.sub(r"\bуспел[аои]? [а-я]+ть\b", "", text)):
+    action_text = re.sub(r'«[^»\n]{1,80}»|"[^"\n]{1,80}"', " ", text)
+    if _PRESENT_ACTION.search(re.sub(r"\bуспел[аои]? [а-я]+ть\b", "", action_text)):
         return False
     clauses = parts or [text]
     for index, clause in enumerate(clauses):
         # A previous question, unlike a conjunction, cannot supply a missing date.
-        if (not index or re.search(r"[?;]\s*\w", text)) and not _CALENDAR_YEAR.search(clause):
+        shares_subject = (
+            index == 0 and len(clauses) == 2 and _CALENDAR_YEAR.search(clauses[1])
+            and re.fullmatch(r"(?:откуда|где|когда|куда) [а-я]+(?:л|лся|лась|лись|лось|ли|ла|ло)", clause)
+        )
+        if not _CALENDAR_YEAR.search(clause) and (
+            re.search(r"[?;]\s*\w", text) or (not index and not shares_subject)
+        ):
             return False
         wording = _NAME.sub(" ", clause)
         if not _EVENT.search(wording) or not (_YEAR_EVENT.search(wording) or _ACTION.search(wording)):
@@ -437,6 +446,10 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
         result = {**result, "status": "weak", "reason": "verified_clause_sources"}
     if not explicit_scope(request) and verified_refusal(request.query, result, memories):
         result = {**result, "status": "weak", "reason": "verified_clause_sources"}
+    if result.get("reason") == "low_query_coverage" and result.get("status") == "none":
+        from .retrieval_report_evidence import recover_report
+
+        result = recover_report(request, memories, result)
     return evidence_window(result, memories)
 
 
@@ -634,7 +647,8 @@ async def lookup_parts(
         if position is None and len(part.split()) >= 2
     ]
     clock = time.perf_counter()
-    budget = _clause_budget(clock - started, len(missing))
+    elapsed = clock - started
+    budget = clause_allowance(_clause_budget(elapsed, len(missing)), elapsed)
     if not missing or budget <= 0:
         if diagnostics is not None:
             diagnostics.extend(

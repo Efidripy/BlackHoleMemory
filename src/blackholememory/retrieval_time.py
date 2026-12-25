@@ -196,6 +196,16 @@ def parse_time(query: str) -> TimeIntent | None:
     temporal = text
     if re.search(r"\b(?:must|should|need to|have to|required to)\b", text):
         temporal = re.sub(r"\bbefore (?=[a-z]{3,}ing\b)", "", text)
+    if re.match(r"^(?:how (?:many|much|long|far|high|low|strong|fast)|what (?:limit|threshold))\b", text) and not re.search(
+        r"\b(?:was|were|had|did|[a-z]{3,}ed)\b", text.partition("before")[0]
+    ):
+        # A threshold for an action does not ask for a historical state.
+        temporal = re.sub(
+            r"\bbefore (?=[^,;?!]{0,80}\b(?:must|can|has to|have to|needs? to)\b)",
+            "", temporal,
+        )
+    if re.search(r"\b(?:sorted|sort|ordered|order|listed|list|placed|place)\b", text):
+        temporal = temporal.replace("before or after", "")
     past, current = bool(_PAST.search(temporal)), bool(_CURRENT.search(text))
     change = bool(_CHANGE.search(text))
     why = bool(_WHY.search(text) and change)

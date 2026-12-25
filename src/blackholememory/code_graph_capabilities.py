@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Mapping
 
+from .repository_index_formats import SPECIAL_LANGUAGES
+
 
 def build_parser_capability_matrix(
     *,
@@ -24,21 +26,7 @@ def build_parser_capability_matrix(
     for suffix, language in sorted(language_by_suffix.items()):
         extensions_by_language[str(language)].append(str(suffix))
     for name in sorted(special_text_names):
-        inventory_language = {
-            "dockerfile": "dockerfile",
-            "makefile": "makefile",
-            "cmakelists.txt": "cmake",
-            "justfile": "justfile",
-            "meson.build": "meson",
-            "go.mod": "gomod",
-            "go.sum": "gomod",
-            "kconfig": "kconfig",
-            "kconfigfile": "kconfig",
-            "docker-bake.hcl": "hcl",
-            "build": "starlark",
-            "build.bazel": "starlark",
-            "workspace": "starlark",
-        }.get(str(name).casefold(), "config")
+        inventory_language = SPECIAL_LANGUAGES.get(str(name).casefold(), "config")
         extensions_by_language.setdefault(inventory_language, []).append(str(name))
     extensions_by_language.setdefault("github-actions", []).extend([".github/workflows/*.yml", ".github/workflows/*.yaml"])
     extensions_by_language.setdefault("hcl", []).append("*.hcl")

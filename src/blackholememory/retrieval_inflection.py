@@ -149,6 +149,7 @@ def display_name_query(query: str, rows: list[dict]) -> str:
         return query
     now = datetime.now(timezone.utc)
     alternatives = {name: set() for name in requested}
+    prose_forms = {name: set() for name in requested}
     title_forms = {name: set() for name in requested}
     parts = split_parts(query) or [query]
     for row in rows[:80]:
@@ -164,6 +165,19 @@ def display_name_query(query: str, rows: list[dict]) -> str:
         title = str(row.get("title") or meta.get("raw_title") or "")[:400]
         # A common noun in free text alone cannot identify a named object.
         names = {m[m.lastindex] for m in _NAME.finditer(body)}
+        # A quoted subject can have the nominative in the question and
+        # a governed case in the statement, or the other way round.
+        for occurrence in _NAME.finditer(body):
+            candidate = occurrence[occurrence.lastindex]
+            for name in requested:
+                if candidate not in _forms(name):
+                    continue
+                if _GOVERNOR.search(body[:occurrence.start()]) or (
+                    re.search(r"(?i)\b[а-яё]{3,}(?:и|ы|а|я)\s+$", body[:occurrence.start()])
+                    and candidate.endswith(("а", "я", "ы", "и"))
+                ):
+                    prose_forms[name].add(candidate)
+                    alternatives[name].add(candidate)
         labels = set(_CAPITAL.findall(title))
         names.update(labels & set(_CAPITAL.findall(body)))
         if body and "\n" not in title and "?" not in title:
@@ -184,11 +198,21 @@ def display_name_query(query: str, rows: list[dict]) -> str:
     for match in _NAME.finditer(query):
         name = match[match.lastindex]
         forms = alternatives[name]
+        if len(forms) > 1 and name not in forms:
+            # A nominative and its observed cases can coexist in one page.
+            # Require a single common source form, never invent a lemma.
+            forms = {
+                base for base in forms
+                if (forms | {name}) - {base} <= _forms(base)
+            }
         if len(forms) != 1 or not (
             _GOVERNOR.search(query[: match.start()])
             or (
-                title_forms[name]
-                and re.search(r"(?i)\b[а-яё]{4,}\s+$", query[: match.start()])
+                title_forms[name] and re.search(r"(?i)\b[а-яё]{4,}\s+$", query[: match.start()])
+            )
+            or (
+                prose_forms[name]
+                and re.search(r"(?i)\b[а-яё]{3,}[аеу]\s+$", query[:match.start()])
             )
         ):
             resolved[name] = name

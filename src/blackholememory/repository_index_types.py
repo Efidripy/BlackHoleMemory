@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .observation_security import redact_secret_text
+from .repository_index_formats import SPECIAL_LANGUAGES
 
 
 REPOSITORY_INDEX_SCHEMA_VERSION = "bhm.repository-index.v1"
@@ -97,28 +98,10 @@ _GENERATED_NAMES = {
     "uv.lock",
     "composer.lock",
 }
-_SPECIAL_TEXT_NAMES = {
-    "dockerfile",
-    "makefile",
-    "cmakelists.txt",
-    "procfile",
-    "justfile",
-    "rakefile",
-    # CBM parity inventory names.  These are language identities only; the
-    # graph recognizers publish bounded metadata and never execute a toolchain.
-    "meson.build",
-    "go.mod",
-    "go.sum",
-    "kconfig",
-    "kconfigfile",
-    "docker-bake.hcl",
-    "build",
-    "build.bazel",
-    "workspace",
-    "license",
-    "license.txt",
-}
+_SPECIAL_TEXT_NAMES = set(SPECIAL_LANGUAGES)
 _ALLOWED_SUFFIXES = {
+    ".cmd",
+    ".spec",
     ".py",
     ".pyi",
     ".js",
@@ -263,6 +246,8 @@ _ALLOWED_SUFFIXES = {
     ".bb", ".bbappend", ".inc",
 }
 _LANGUAGE_BY_SUFFIX = {
+    ".cmd": "text",
+    ".spec": "python",
     ".py": "python",
     ".pyi": "python",
     ".js": "javascript",

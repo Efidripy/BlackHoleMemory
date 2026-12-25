@@ -48,6 +48,10 @@ class _Queue:
             slots.release()
             self._notify_head()
 
+    def waiting(self):
+        with self._lock:
+            return bool(self._waiters)
+
     async def acquire(self, slots, deadline, busy):
         signal = asyncio.Event()
         ticket = (asyncio.get_running_loop(), signal)
@@ -85,6 +89,9 @@ class _Queue:
 
 
 _PRIMARY = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
+# Permit at most two requests that have already finished their primary
+# provider reads to hydrate/rank while the next pair starts its reads.
+_FINISHING = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
 _SEARCH_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
 _PROVIDER_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
 _FIRST_RELEASE = threading.Event()
@@ -94,6 +101,7 @@ _FIRST_RELEASE = threading.Event()
 class _Search:
     deadline: float
     admitted: bool = False
+    finishing: bool = False
     attempts: int = 1
     queue_ms: float = 0
     capacity_wait_ms: float = 0
@@ -144,7 +152,7 @@ def search_scope(fn):
 
 async def admit(busy):
     state = _SEARCH.get()
-    if state is None or state.admitted:
+    if state is None or state.admitted or state.finishing:
         return
     start = time.monotonic()
     # Only callers already waiting on the first batch can reclaim startup
@@ -165,8 +173,36 @@ async def admit(busy):
     state.deadline += min(grace, waited)
 
 
+def primary_complete():
+    """Hand off a FIFO slot only under pressure. No second waiting queue."""
+    state = _SEARCH.get()
+    if state is None or not state.admitted or not _SEARCH_QUEUE.waiting():
+        return
+    if _FINISHING.acquire(blocking=False):
+        state.finishing = True
+        state.admitted = False
+        _FIRST_RELEASE.set()
+        _SEARCH_QUEUE.release(_PRIMARY)
+
+
+def clause_allowance(budget: float, elapsed: float) -> float:
+    """Limit optional fan-out under contention, preserving time for the scorer."""
+    state = _SEARCH.get()
+    if not state or not (_SEARCH_QUEUE.waiting() or state.finishing or state.queue_ms >= 1000):
+        return budget
+    # Charge actual queueing to the HTTP clock but do not spend the entire
+    # lookup window waiting in line. Give late requests one bounded chance.
+    waited = min(elapsed, state.queue_ms / 1000)
+    remaining = min(state.deadline - time.monotonic(), _PROVIDER_CUTOFF - elapsed - 9)
+    allowance = 2.5 if _SEARCH_QUEUE.waiting() else 4.0
+    return max(0.0, min(allowance, remaining, budget + waited))
+
+
 def release():
     state = _SEARCH.get()
+    if state is not None and state.finishing:
+        state.finishing = False
+        _FINISHING.release()
     if state is not None and state.admitted:
         state.admitted = False
         if not _FIRST_RELEASE.is_set():
