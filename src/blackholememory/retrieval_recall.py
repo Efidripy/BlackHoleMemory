@@ -153,6 +153,17 @@ def concepts(text: str) -> set[str]:
 # Additional associations for candidate admission only. Do not feed them
 # into evidence coverage, refusal decisions or model grades.
 _CLAUSE_GROUPS = (
+    "endpoint endpoints адрес адресов адреса адресами",
+    "directory catalog catalogue",
+    "single единый единая единого",
+    "revalidation повторной повторная перепроверке перепроверка перепроверки",
+    "matching совпавших совпали совпадающих identical",
+    "override overrides overridden переопределять переопределения переопределение",
+    "ontology ontologies онтологии онтологий онтологию",
+    "activation activate activated активации активация активировали",
+    "operator оператора оператору оператором",
+    "termination terminate завершения завершение завершении",
+    "retention хранение храниться хранить хранении",
     "snapshot снимке снимку снимком снимках",
     "taxonomy taxonomies таксономия таксономии таксономию классификация классификации",
     "migration мигрировали мигрировал мигрирована",

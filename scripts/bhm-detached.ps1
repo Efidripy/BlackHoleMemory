@@ -12,25 +12,67 @@ function Start-BhmDetachedHidden {
   if (-not (Test-Path -LiteralPath $python)) { $python = (Get-Command python -ErrorAction Stop).Source }
   $executable = (Get-Command $FilePath -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $spawn = @'
-import subprocess, sys
+import os, subprocess, sys, uuid
 from pathlib import Path
 
 cwd, stdout, stderr, *command = sys.argv[1:]
+MAX_BYTES = 5 * 1024 * 1024
+
+def append_handle(path, *, exclusive=False):
+    # Descendants may retain stdout/stderr after the service exits. Allow
+    # renaming their file and make each WriteFile append at the actual EOF.
+    import _winapi, msvcrt
+    FILE_APPEND_DATA = 4
+    SHARE_READ_WRITE_DELETE = 7
+    CREATE_NEW, OPEN_ALWAYS = 1, 4
+    handle = _winapi.CreateFile(str(path), FILE_APPEND_DATA, SHARE_READ_WRITE_DELETE,
+                                0, CREATE_NEW if exclusive else OPEN_ALWAYS, 0, 0)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    return os.fdopen(fd, 'wb', buffering=0)
+
+def rotate(path):
+    try:
+        # Another launcher may claim .1 and create a fresh log between
+        # stat and rename. Recheck the active file before each attempt.
+        for attempt in range(3):
+            if path.stat().st_size < MAX_BYTES:
+                return
+            suffix = '1' if attempt == 0 else uuid.uuid4().hex
+            try:
+                archive = Path(str(path) + '.' + suffix)
+                if archive.exists():
+                    raise FileExistsError
+                path.rename(archive)
+                return
+            except FileExistsError:
+                if attempt == 2:
+                    raise
+    except FileNotFoundError:
+        pass  # First start or another launcher already rotated the file.
+
 def log(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        if path.stat().st_size >= 5 * 1024 * 1024:
-            path.replace(str(path) + '.1')
-    except FileNotFoundError:
-        pass  # First start or another launcher already rotated the file.
-    except PermissionError as exc:
-        if getattr(exc, 'winerror', None) != 32:
-            raise
-        # A Windows reader can deny rename even when append is allowed.
-        # Preserve its log and retry rotation at the next launch.
-        print('BHM log rotation deferred (sharing violation)', file=sys.stderr)
-    return path.open('ab')
+    for candidate in (path, path.with_suffix('.active.log')):
+        try:
+            rotate(candidate)
+            stream = append_handle(candidate)
+        except PermissionError as exc:
+            if getattr(exc, 'winerror', None) != 32:
+                raise
+            # A reader or a legacy inherited writer denied rename/open.
+            continue
+        if candidate != path:
+            print('BHM log redirected (sharing violation):', candidate.name, file=sys.stderr)
+        return stream
+    candidate = path.with_suffix('.' + uuid.uuid4().hex + '.log')
+    stream = append_handle(candidate, exclusive=True)
+    print('BHM log redirected (sharing violation):', candidate.name, file=sys.stderr)
+    return stream
 
 with log(stdout) as out, log(stderr) as err:
     child = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,

@@ -14,7 +14,7 @@ _DOCUMENT = re.compile(
 )
 _RULE = re.compile(
     r"\b(?:предписыва\w+|регламентиру\w+|разреша\w+|допуска\w+|определя\w+|"
-    r"предусмотр\w+|требу\w+|согласно|по условиям|в рамках|"
+    r"предусмотр\w+|требу\w+|назначает|согласно|по условиям|в рамках|"
     r"under|according to|defines?|prescribes?|specifies|permits?|requires?|allows?|"
     r"marks?|lists?|mandates?|can .{0,80}report)\b"
 )
@@ -32,7 +32,7 @@ _CONTEXT = re.compile(
 _PAST = re.compile(
     r"\b(?:had|did|was|were|went|kept|applied|held|came|included|meant|took|"
     r"required|became|allowed|showed|found|remained|led|"
-    r"предусмотрели|разошлись|произошли|мог(?:ла|ли|ло)?|"
+    r"предусмотрели|разошлись|произошли|мог(?:ла|ли|ло)?|оставал(?:ся|[аои]сь)|"
     r"(?:отправил|означал|определял|задавал|советовал|изменил|применял|"
     r"зафиксировал|требовал|подтвердил|разрешал|составил|сохранил|"
     r"входил|включал|поддержал|появил|показал|предусматривал)[аои]?(?:ся|сь)?)\b"
@@ -47,14 +47,24 @@ _DESTINATION = re.compile(
     r"\b(?:занесли|внесли|записали|перенесли|добавили) в актуальн(?:ые|ую|ый) "
     r"(?=документ\w*|отчет\w*|реестр\w*|таблиц\w*|сводк\w*)"
 )
+_RECORDED_IN = re.compile(
+    r"\b((?:was|were) (?:recorded|reported|documented) in (?:the )?[a-z]+\d+ )"
+    r"current (?=(?:[a-z]+ ){0,2}(?:checkpoint|report|record)\b)"
+)
+_RECORD = re.compile(r"\b(?:в (?:записи|отчете|протоколе|сводке|журнале)|по итогам)\b")
+_REPORTED = re.compile(r"\b(?:отмечен|указан|зафиксирован|записан|перечислен)[аоы]?\b")
+_CLOSED_SESSION = re.compile(
+    r"\b(?:closure|completed|closed|past|previous) (?:session|run|review)\b"
+)
+_INABILITY = re.compile(r"\bcould(?:n't| not| [^,;?!]{1,80} not)\b")
 _COMPLETED = re.compile(
     r"\b(?:(?:рекомендовал|посоветовал|предложил|трактовал|интерпретировал|"
     r"обработал|выполнил|потребовал|требовал|упоминал|описывал|приводил|"
     r"перечислил|подтвердил|зафиксировал|записал|выдал|дал|отметил|сообщил|"
-    r"отразил|объяснил|сопровождал)[аои]?(?:ся|сь)?|(?:произо|про)ш(?:ел|л[аои])|"
+    r"отразил|объяснил|сопровождал|передал)[аои]?(?:ся|сь)?|(?:произо|про)ш(?:ел|л[аои])|"
     r"занесли|внесли|привели|вошли|сочли|нашли|принесли|"
     r"passed|failed|fed|accompanied|followed|preceded|happened|"
-    r"returned|reported|recorded|completed|ran|gave|took|showed|found)\b"
+    r"returned|reported|recorded|completed|ran|gave|took|showed|found|covered(?! by\b))\b"
 )
 _NON_PAST = re.compile(
     r"\b(?:is|are|does|do|can|must|needs?|requires?|remains?|going to|what to|where to|"
@@ -64,7 +74,7 @@ _NON_PAST = re.compile(
 )
 _ATTRIBUTIVE = re.compile(
     r"\b(which|how many|the|of|about|for|all|any) "
-    r"(?:[a-z]+ly )?(?:passed|failed|reported|recorded|completed|returned) "
+    r"(?:[a-z]+ly )?(?:passed|failed|reported|recorded|completed|returned|covered) "
     r"(?!(?:after|before|during|on|in|at|with|under|for|when|by|because|from|without)\b)(?=[a-z])"
 )
 
@@ -72,29 +82,52 @@ _ATTRIBUTIVE = re.compile(
 def event_wording(text: str) -> str:
     """Keep identifier components and destinations out of temporal cues."""
     wording = _NAME.sub(" ", text)
-    return _DESTINATION.sub(" ", wording) if _COMPLETED.search(wording) else text
+    if _COMPLETED.search(wording):
+        return _RECORDED_IN.sub(r"\1", _DESTINATION.sub(" ", wording))
+    return text
+
+
+def _completed_predicate(clause: str) -> bool:
+    # "How many failed tests" describes tests. "How many tests failed"
+    # asks for an event. Only the latter establishes a past predicate.
+    predicate = _ATTRIBUTIVE.sub(r"\1 ", clause)
+    # Short participles can describe a setting. Require a report in that
+    # same clause. Modal inability likewise needs a finished event.
+    return bool(
+        _COMPLETED.search(predicate)
+        or (_RECORD.search(clause) and _REPORTED.search(clause))
+        or (_CLOSED_SESSION.search(clause) and _INABILITY.search(clause))
+    )
 
 
 def _completed_question(text: str, parts: list[str]) -> bool:
-    # A leading prepositional phrase may be split off as a separate part.
-    # Only skip it if it names a work item and contains no question.
+    # Keep a finished session attached to its question. Its modal verb
+    # alone would be ambiguous between a past limitation and a proposal.
     clauses = parts or [text]
     if (
         len(clauses) > 1
-        and re.match(r"^(?:with|under|for|in)\b", clauses[0])
-        and references(clauses[0])
         and not _ASK.search(clauses[0])
         and text.startswith(clauses[0] + ",")
     ):
-        clauses = clauses[1:]
-    # "How many failed tests" describes tests. "How many tests failed"
-    # asks for an event. Only the latter establishes a past predicate.
-    wording = [_ATTRIBUTIVE.sub(r"\1 ", _NAME.sub(" ", clause)) for clause in clauses]
-    if _NON_PAST.search(text) or not any(_COMPLETED.search(p) for p in wording):
+        header = clauses[0]
+        if re.match(r"^(?:during|in|after)\b", header) and _CLOSED_SESSION.search(
+            header
+        ):
+            clauses = [", ".join(clauses[:2]), *clauses[2:]]
+        elif re.match(r"^(?:with|under|for|in)\b", header) and references(header):
+            clauses = clauses[1:]
+    if _NON_PAST.search(text):
         return False
-    return all(
-        _ASK.search(p) and (_COMPLETED.search(p) or _PAST.search(p)) for p in wording
-    )
+    completed = False
+    for clause in clauses:
+        wording = _NAME.sub(" ", clause)
+        if not (_ASK.search(wording) or wording.startswith("did ")):
+            return False
+        if _completed_predicate(wording):
+            completed = True
+        elif not _PAST.search(wording):
+            return False
+    return completed
 
 
 def documented_event(text: str, parts: list[str], *, dated: bool) -> bool:
@@ -119,7 +152,7 @@ def documented_event(text: str, parts: list[str], *, dated: bool) -> bool:
         return len(parts) < 2 or all(
             _PAST.search(p)
             or _RULE.search(p)
-            or _DOCUMENT.search(p)
+            or (_DOCUMENT.search(p) and not _NON_PAST.search(p))
             or re.search(r"\b(?:what happens|what must|при каких условиях)\b", p)
             for p in parts
         )

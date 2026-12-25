@@ -87,6 +87,32 @@ def test_current_body_lookup_is_per_key_and_project_local(reader, left, right, t
     assert [r["id"] for r in title_candidates(service, "demo", keys, {"a"})] == ["b"]
 
 
+def test_title_match_does_not_hide_another_current_body_for_same_key(reader):
+    with closing(reader._read_connection()) as db:
+        db.executemany(
+            "INSERT INTO memories VALUES(?, 'demo', 'active', 1, ?, ?)",
+            [
+                ("a", "AX-700 summary", "a1"),
+                ("b", "Further evidence", "b1"),
+                ("c", "BX-850 summary", "c1"),
+            ],
+        )
+        db.executemany(
+            "INSERT INTO memory_revisions(revision_id, memory_id, content) VALUES(?,?,?)",
+            [
+                ("a1", "a", "AX-700"),
+                ("b1", "b", "AX-700 checks passed."),
+                ("c1", "c", "BX-850"),
+            ],
+        )
+        db.commit()
+    rows = title_candidates(
+        SimpleNamespace(repository=reader), "demo", ("ax-700", "bx-850"), set()
+    )
+    assert {row["id"] for row in rows} == {"a", "b", "c"}
+    assert all("content" not in row for row in rows)
+
+
 def test_digit_leading_revisions_are_not_dates():
     a = _hit("a", "Commit 12ab3f4.")
     b = _hit("b", "Commit 57c28bd.")

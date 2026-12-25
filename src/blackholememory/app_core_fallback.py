@@ -30,6 +30,7 @@ from .retrieval_trace import rank_receipt, source_positions
 from .retrieval_recall import candidate_limit, shortlist
 from .retrieval_contours import _TimedRetrievalContour, _federated_contour_trace
 from .retrieval_clauses import restore_complements
+from .retrieval_review_slots import reserve_work_records, retain_direct_pair
 from .resource_limits import BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS, BHM_FEDERATED_RETRIEVAL_CONTOUR_TIMEOUT_SECONDS
 from .embedding_cache import EmbeddingCache, embedding_cache_key, embed_query_with_cache
 from .mem0_adapter import get_project_mem0_memory, storage_runtime_state
@@ -958,6 +959,8 @@ async def federated_search(
 
             ranked_hits = review_pool(query, project_name, ranked_hits, batches)
             ranked_hits = reserve_reference_pairs(query, project_name, ranked_hits)
+        if not lesson:
+            ranked_hits = reserve_work_records(query, project_name, ranked_hits, batches)
     if include_rerank:
         admission.release()
     stages["model_input"] = source_positions(ranked_hits)
@@ -989,6 +992,8 @@ async def federated_search(
         if batches:
             ranked_hits = merge_parts(query, project_name, ranked_hits, batches)
         ranked_hits = order_results(query, ranked_hits, history=include_historical, hydrated=True)
+        if include_rerank and not lesson:
+            ranked_hits = retain_direct_pair(query, project_name, ranked_hits)
     page = ranked_hits[page_offset : page_offset + page_limit]
     stages["merged"] = source_positions(ranked_hits)
     trace = _federated_contour_trace(

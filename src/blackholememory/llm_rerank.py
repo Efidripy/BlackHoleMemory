@@ -306,6 +306,10 @@ def _listwise3_candidate_text(selected: Sequence[Mapping[str, Any]], query: str 
         # A labelled check may follow the work description and next steps.
         # Keep the identifier and the reading together within the shared cap.
         bound = 820 if requested.intersection(references(content[:300])) else _LISTWISE3_PASSAGE_LIMIT
+        # A second work item can be described later in a long checkpoint.
+        # Keep the existing per-prompt allowance and the original field labels.
+        if len(requested) > 1 and requested.intersection(references(content[:1200])):
+            bound = 1050
         limit = min(bound, allowance - len(opening) - len(closing) - 1)
         blocks.append(opening + focused_passage(content, terms, limit) + closing)
     return blocks

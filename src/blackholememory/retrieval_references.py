@@ -228,7 +228,8 @@ def title_candidates(service, project, wanted, present):
     tokens = [
         key
         for key in wanted
-        if _REVISION.fullmatch(key) or (_REF.fullmatch(key) and not groups.get(key))
+        if _REVISION.fullmatch(key)
+        or (_REF.fullmatch(key) and (len(wanted) > 1 or not groups.get(key)))
     ]
     if tokens and callable(getattr(repo, "_read_connection", None)):
         try:
