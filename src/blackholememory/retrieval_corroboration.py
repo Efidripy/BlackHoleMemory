@@ -17,6 +17,10 @@ _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _PHRASE = re.compile(
     r'["«“`]([А-ЯЁA-Z][\w-]{1,48}(?:[ \t]+[\w-]{1,48}){1,5})["»”`]'
 )
+_CALLED_PHRASE = re.compile(
+    r"\b(?:called|named|titled)[ \t]+([A-Z][a-z]{1,48}(?:[ \t]+[A-Z][a-z]{1,48}){1,5})\b"
+)
+_SHORT_NAME = re.compile(r'["«“`]([А-ЯЁ][а-яё])["»”`]')
 _WEEKDAY = re.compile(r"(?i)\bon (?:an? )?((?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b")
 _QUESTION = re.compile(
     r"^\s*(?:how|what|when|where|why|which|who|whose|whom|did|does|do|is|was|were|has|can)\b",
@@ -132,7 +136,7 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     """Check all literal names, including two-part PascalCase product names."""
     if len(query) > 512:
         return False
-    for phrase in _PHRASE.findall(query):
+    for phrase in (*_PHRASE.findall(query), *_CALLED_PHRASE.findall(query), *_SHORT_NAME.findall(query)):
         # A quoted name must occur together. Never join separate titles,
         # neighbouring records or a generated search appendix to supply it.
         from .retrieval_supporting import _APPENDIX
@@ -250,6 +254,15 @@ def _unresolved_prose_name(query: str, memories: list[dict]) -> bool:
     }
     if not requested:
         return False
+    # A plural place name can have a zero ending in the genitive. Require
+    # both the governing preposition and the complete stem in a proper noun.
+    genitives = {
+        m[1].casefold()
+        for m in re.finditer(
+            r"\b(?:из|от|до|вблизи|около)[ \t]+([А-ЯЁ][а-яё]{3,30}[бвгджзклмнпрстфхцчшщ])\b",
+            query,
+        )
+    }
     bodies = [_APPENDIX.split(_text(hit), maxsplit=1)[0] for hit in memories[:5]]
     words = {
         word.casefold()
@@ -264,6 +277,10 @@ def _unresolved_prose_name(query: str, memories: list[dict]) -> bool:
     return any(
         name not in words
         and any(word.startswith(name[:3]) for word in capitals)
+        and not (
+            name in genitives
+            and any(name + ending in capitals for ending in ("ами", "ями", "ах", "ях"))
+        )
         and not any(_case_pair(name, word) for word in words if word.startswith(name[:3]))
         for name in requested
     )
