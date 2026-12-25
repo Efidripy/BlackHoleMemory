@@ -507,8 +507,8 @@ def plan_scope(request: Any):
     )
 
 
-def evaluate(request: Any, memories: list[dict]) -> dict:
-    result = _evaluate(request, memories)
+def evaluate(request: Any, memories: list[dict], *, inferred_history: bool = False) -> dict:
+    result = _evaluate(request, memories, inferred_history=inferred_history)
     if (
         result.get("reason") == "missing_named_subjects"
         and not getattr(request, "projects", None)
@@ -535,7 +535,7 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
     return evidence_window(result, memories)
 
 
-def _context_check(request, rows, signals):
+def _context_check(request, rows, signals, *, inferred_history=False):
     """A model context vote may contain one independently verifiable test count."""
     from .rerank_parsing import LISTWISE_CONTEXT_SCORE
     from .retrieval_readings import completed_check_span
@@ -543,10 +543,19 @@ def _context_check(request, rows, signals):
     from .retrieval_supporting import _flag, _number
 
     project = _project(rows[0]) if rows else None
+    # The search service may have added both fields itself. Only remove
+    # that internal pair from the scope check, never from the actual search.
+    scope = request
+    if (
+        inferred_history
+        and getattr(request, "history_scope", None) == "all"
+        and getattr(request, "include_historical", None) is True
+    ):
+        scope = request.model_copy(update={"history_scope": None, "include_historical": None})
     if (
         not project
         or getattr(request, "project", None) not in (None, project)
-        or explicit_scope(request)
+        or explicit_scope(scope)
         or getattr(request, "offset", 0)
         or signals.get("time_intent") not in (None, "current")
         or signals.get("possible_conflict")
@@ -584,7 +593,7 @@ def _context_check(request, rows, signals):
     return proof
 
 
-def _evaluate(request: Any, memories: list[dict]) -> dict:
+def _evaluate(request: Any, memories: list[dict], *, inferred_history: bool = False) -> dict:
     base = assess_time(request, memories)
     base = supporting_answer(request.query, memories, base)
     result = assess_parts(request.query, memories, base, as_of=getattr(request, "as_of", None))
@@ -632,7 +641,9 @@ def _evaluate(request: Any, memories: list[dict]) -> dict:
             if (
                 not matches
                 and (base.get("status") != "none" or base.get("reason") == "low_query_coverage")
-                and (proof := _context_check(request, memories, signals))
+                and (proof := _context_check(
+                    request, memories, signals, inferred_history=inferred_history
+                ))
             ):
                 return {
                     "status": "weak",

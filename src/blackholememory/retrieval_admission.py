@@ -93,9 +93,9 @@ class _Queue:
 
 
 _PRIMARY = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
-# Allow one additional request to hydrate or rank while a pair is waiting
-# for complementary evidence. All SDK reads still share four worker slots.
-_FINISHING = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT + 1)
+# Keep the handoff bounded by the two remaining SDK slots. A third
+# finishing request can starve the first pair's complementary lookups.
+_FINISHING = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
 _SEARCH_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
 _PROVIDER_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
 _FIRST_RELEASE = threading.Event()

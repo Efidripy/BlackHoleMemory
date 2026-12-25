@@ -67,6 +67,47 @@ def test_context_count_does_not_override_explicit_scope():
     assert evaluate(hit(), history_scope="all")["reason"] != "verified_check_count"
 
 
+def test_inferred_history_keeps_count_proof_but_explicit_scope_does_not():
+    from blackholememory.memory_search_service import (
+        MemorySearchDependencies,
+        MemorySearchService,
+    )
+
+    async def ready():
+        return None
+
+    async def search(*args, **kwargs):
+        assert kwargs["include_historical"]
+        rows = [hit(BODY.replace("OP-431", "OP-430"), 10), hit()]
+        return [dict(row, id=str(i)) for i, row in enumerate(rows)], len(rows)
+
+    service = MemorySearchService(
+        MemorySearchDependencies(
+            ensure_provider_warmup_ready=ready,
+            effective_search_project=lambda p: p,
+            federated_search=search,
+            advanced_search=None,
+            serialize_vector_hit=dict,
+            emit_memory_pulses=lambda rows: None,
+            is_fallback_grace_error=lambda exc: False,
+            fallback_grace_memories_response=None,
+            local_collection_name=lambda p: p,
+            global_collection_name=lambda: "global",
+        )
+    )
+    original = Request(query=QUERY, project="demo", abstain=False)
+    result = asyncio.run(service.execute(original))
+    assert result["retrieval"]["history"]["inferred"] is True
+    assert result["answerability"]["reason"] == "verified_check_count"
+    assert original.history_scope is None
+    explicit = original.model_copy(
+        update={"history_scope": "all", "include_historical": True}
+    )
+    result = asyncio.run(service.execute(explicit))
+    assert not result["retrieval"]["history"]["inferred"]
+    assert result["answerability"]["reason"] != "verified_check_count"
+
+
 def test_english_auxiliary_after_period_is_not_a_required_person():
     rows = [hit("Lakeside offers one group booking.")]
     assert not missing_subjects(

@@ -221,7 +221,7 @@ class MemorySearchService:
                     "query_plan": query_plan,
                 },
                 "side_effects": read_only_side_effects(),
-                "answerability": evaluate(request, memories),
+                "answerability": evaluate(request, memories, inferred_history=inferred),
             }
             return self._finish_federated(response, request, project_name, degradations)
         except Exception as exc:
