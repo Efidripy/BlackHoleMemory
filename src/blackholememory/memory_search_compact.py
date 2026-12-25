@@ -5,10 +5,9 @@ from __future__ import annotations
 import os
 from typing import Any, Mapping
 
-from .retrieval_snippets import evidence_snippet
 from .retrieval_routing import classify_query
 from .retrieval_time import compact_time_evidence
-from .retrieval_result_annotations import annotate_page
+from .retrieval_result_annotations import annotate_page, annotated_snippet
 
 
 def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict:
@@ -26,18 +25,12 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
         }
     memories = []
     query = str(response.get("query") or "")
-    signals = (response.get("answerability") or {}).get("signals") or {}
-    refs = signals.get("part_evidence") or signals.get("local_evidence") or []
     for item in response.get("memories") or []:
         metadata = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
         content = item.get("content", item.get("memory", ""))
         limit = max(int(snippet_chars), 1)
         position = len(memories) + 1
-        passage = item.get("session_passage")
-        selected = refs
-        if passage and not any(isinstance(r, Mapping) and r.get("position") == position for r in refs):
-            selected = [dict(passage, position=position)]
-        snippet, has_more = evidence_snippet(content, query, limit, selected, position)
+        snippet, has_more, visible = annotated_snippet(response, item, content, query, limit, position)
         channels = item.get("fusion_channels", metadata.get("fusion_channels", [])) or []
         projected = {
             "id": item.get("id"),
@@ -53,6 +46,8 @@ def compact_search_response(response: dict, *, snippet_chars: int = 280) -> dict
             "lifecycle": item.get("lifecycle", metadata.get("lifecycle")),
             "has_more": has_more,
         }
+        if visible:
+            projected["confirmed_parts"] = visible
         for field in ("record_time", "session_passage"):
             if field in item:
                 projected[field] = item[field]
@@ -137,4 +132,6 @@ def finalize_search_response(response: dict, request: Any) -> dict:
                 "hint": route.get("hint", ""),
             }
     detail = getattr(request, "detail", None) or os.getenv("BHM_SEARCH_DETAIL_DEFAULT", "full").strip().lower()
-    return compact_search_response(response) if detail == "compact" else response
+    if detail == "compact":
+        return compact_search_response(response)
+    return response

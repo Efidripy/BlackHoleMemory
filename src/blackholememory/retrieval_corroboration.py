@@ -354,9 +354,21 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
         if match.span() not in date_words
         and not (
             match[0].istitle()
-            and _QUESTION.fullmatch(match[0])
-            and re.search(
-                r"(?:^|[;?!,]|\b(?:and|or))\s*$", query[: match.start()], re.I
+            and (
+                (
+                    _QUESTION.fullmatch(match[0])
+                    and re.search(
+                        r"(?:^|[.;?!,]|\b(?:and|or))\s*$", query[: match.start()], re.I
+                    )
+                )
+                or (
+                    match[0] in {"Will", "Would", "Could", "Should", "Have"}
+                    and re.search(r"[.]\s+$", query[: match.start()])
+                    and re.match(
+                        r"\s+(?:a|an|the|one|it|I|you|we|they|he|she|this|that|my|our)\b[^.?!]*\?",
+                        query[match.end() :],
+                    )
+                )
             )
         )
         and (

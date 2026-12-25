@@ -836,6 +836,14 @@ async def federated_search(
             )
         )
 
+    # Title nominations depend only on the query and project. Overlap the
+    # bounded SQLite read with vector I/O, then hydrate all nominees together.
+    titles_task = None
+    if include_rerank and not temporal_filter_requested and len(query) <= 512:
+        titles_task = asyncio.create_task(rt._run_bounded_read(
+            "bhm.search.titles", find_suggestions, rt._memory_service(), project_name, query,
+        ))
+        titles_task.add_done_callback(_consume_late_read_worker)
     results = await asyncio.gather(*tasks)
     local_hits: list[dict] = []
     global_hits: list[dict] = []
@@ -903,11 +911,7 @@ async def federated_search(
 
     # Deduplication compares content. A revoked, stale point must not displace
     # a different live ID whose projected text happened to be identical.
-    suggested = []
-    if include_rerank and not temporal_filter_requested and len(query) <= 512:
-        suggested = await rt._run_bounded_read(
-            "bhm.search.titles", find_suggestions, rt._memory_service(), project_name, query,
-        )
+    suggested = await titles_task if titles_task is not None else []
     existing = source_positions(candidates)
     suggestions = [hit for hit in suggested if hit["id"] not in existing]
     hydrated = await hydrate(candidates + suggestions)

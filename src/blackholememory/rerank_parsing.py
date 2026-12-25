@@ -94,3 +94,18 @@ def _parse_listwise3(
         raise ValueError("all listwise3 candidate groups are empty")
 
     return direct_answers, useful_context, irrelevant
+
+
+LISTWISE_CONTEXT_SCORE = 4.6
+
+
+def listwise_grades(count, direct, context, irrelevant):
+    """Map validated, one-based listwise classifications to ranking scores."""
+    scores = [4.0] * count
+    for cid in irrelevant:
+        scores[cid - 1] = 1.5
+    for cid in context:
+        scores[cid - 1] = LISTWISE_CONTEXT_SCORE
+    for rank, cid in enumerate(direct):
+        scores[cid - 1] = max(5.0, 10.0 - 0.35 * rank)
+    return scores

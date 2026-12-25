@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from .retrieval_corroboration import missing_subjects
 from .retrieval_language import _concepts, _words
+from .retrieval_observations import observation, registry_reading
 from .retrieval_parts import _passage, _project, _source, split_parts
 from .retrieval_readings import check_request
 from .retrieval_record_time import record_time
@@ -532,7 +533,13 @@ def _completed_change(part: str, fields: dict) -> bool:
     )
 
 
-def _match(part: str, row: dict, fields: dict):
+def _match(part: str, row: dict, fields: dict, keys: set[str], terms: set[str]):
+    if not fields:
+        if _UNCERTAIN.search(part.rstrip("?")) or _QUALIFIER.search(part):
+            return None
+        return registry_reading(_passage(row), keys, terms)
+    if span := observation(part, terms, keys, _source(row).splitlines()[0], fields):
+        return span
     gate = bool(re.search(r"(?i)\b(?:перед продолжением|before resuming)\b", part))
     if re.search(
         r"(?i)\b(?:before|до|перед|если|if|unless|without|не|not|except|кроме)\b",
@@ -544,7 +551,6 @@ def _match(part: str, row: dict, fields: dict):
         for kind, (_, text) in fields.items()
         if kind in {"title", "заголовок", "done", "сделано"}
     )
-    keys = set(lookup_keys(part, query=True))
     names = {w.casefold() for w in _REFERENCE.findall(part)}
     advice = _asks_for_refresh(part)
     if not keys and not names and not advice:
@@ -706,13 +712,21 @@ def recover_report(request, rows: list[dict], result: dict) -> dict:
     query = request.query
     signals = result["signals"]
     page = rows[:7]
+    incomplete = signals.get("parts") or {}
+    partial = (
+        result["status"] == "weak"
+        and result["reason"] == "partial_query_coverage"
+        and incomplete.get("status") in {"partial", "unsupported", "context_only"}
+    )
     if (
         not page
         or not query
         or len(query) > 512
         or os.getenv("BHM_LLM_RERANK", "").strip() == "1"
-        or result["status"] != "none"
-        or result["reason"] != "low_query_coverage"
+        or not (
+            partial
+            or (result["status"] == "none" and result["reason"] == "low_query_coverage")
+        )
         or signals.get("time_intent")
         or any(signals.get(k) for k in _FLAGS)
         or any(
@@ -738,6 +752,8 @@ def recover_report(request, rows: list[dict], result: dict) -> dict:
     ):
         return result
     parts = split_parts(query) or [query]
+    if partial and (len(parts) < 2 or len(parts) != incomplete.get("total")):
+        return result
     if len(parts) > 3 or any(check_request(part) for part in parts):
         return result
     now = datetime.now(timezone.utc)
@@ -770,14 +786,16 @@ def recover_report(request, rows: list[dict], result: dict) -> dict:
         ):
             continue
         fields = _fields(row)
-        if fields:
+        if fields or (not _FIELD.search(_source(row)) and len(_source(row)) <= 1600):
             records.append((pos, row, fields))
     proof = []
     for index, part in enumerate(parts, 1):
+        keys = set(lookup_keys(part, query=True))
+        terms = _terms(_MONTH_DAY.sub("", part.casefold())) - _terms(" ".join(keys))
         matches = [
             (pos, span)
             for pos, row, fields in records
-            if (span := _match(part, row, fields))
+            if (span := _match(part, row, fields, keys, terms))
         ]
         # A session record and a checkpoint may repeat the exact same check.
         # Different readings are ambiguous, even if one of them ranks higher.
@@ -794,6 +812,8 @@ def recover_report(request, rows: list[dict], result: dict) -> dict:
             total=len(parts), covered=len(parts), status="complete", positions=positions
         )
         signals["part_evidence"] = proof
+        # The caller computes the visible prefix from these verified positions.
+        signals.pop("evidence_window", None)
     else:
         signals["local_evidence"] = proof
         size = min(len(page), 3 if positions[0] <= 3 else 5 if positions[0] <= 5 else 7)

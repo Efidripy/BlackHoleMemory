@@ -33,7 +33,7 @@ from .retrieval_paired_counts import paired_counts
 from .retrieval_clause_hints import admit_hints
 from .retrieval_counters import counter_request
 from .retrieval_readings import check_span
-from .retrieval_time import assess_time, rank_temporal
+from .retrieval_time import assess_time, expand_calendar_years, rank_temporal
 from .retrieval_parts import (
     _project,
     assess_parts,
@@ -253,6 +253,14 @@ _NARRATIVE_ACTION = re.compile(
     r"(?:(?:hosted|marked) (?:the|an?|this|that)|made it)\b|"
     r"\b(?:проходил[аои]?|(?:во)?ш(?:ел|л[аои]))\b"
 )
+_RELATIVE_PAST = re.compile(
+    r"\b(?:вчера|позавчера|на прошлой неделе|в прошлом (?:месяце|году)|"
+    r"прошл(?:ой (?:весной|осенью|зимой)|ым летом)|"
+    r"(?:(?:\d{1,3}|один|одну|два|две|три|четыре|пять|несколько) )?"
+    r"(?:день|дня|дней|неделю|недели|недель|месяц(?:а|ев)?|год[а]?|лет) назад|"
+    r"yesterday|last (?:week|month|year|spring|summer|autumn|fall|winter)|"
+    r"(?:\d{1,3}|an?|one|two|three|four|five|several) (?:days?|weeks?|months?|years?) ago)\b"
+)
 _NON_EVENT = re.compile(
     r"\b(?:if|suppose|scenarios?|hypothetical|simulation|imagine|settings?|configuration|"
     r"how to|where to|must|needs?|requires?|maintains?|manages?|defaults?|"
@@ -268,29 +276,40 @@ _NOT_FINISHED = re.compile(
 
 def _calendar_event(text: str, parts: list[str]) -> bool | None:
     """A past calendar year can date coordinated events, never an unrelated request."""
+    expanded = expand_calendar_years(text)
+    ordinal = expanded != text
+    if ordinal:
+        text = expanded
+        parts = [expand_calendar_years(part) for part in parts]
     wording = _NAME.sub(" ", text)
     years = _CALENDAR_YEAR.findall(text)
+    relative = _RELATIVE_PAST.search(wording)
     has_year = re.search(r"(?<!\d)[1-9]\d{3}(?!\d)", text)
     predicates = [
-        bool(has_year and dated_predicate(_NAME.sub(" ", part)))
+        bool((has_year or relative) and dated_predicate(_NAME.sub(" ", part)))
         for part in (parts or [text])
     ]
     grammatical = any(predicates)
     narrative = _NARRATIVE_ACTION.search(wording) or grammatical
     if narrative:
         years.extend(_NARRATIVE_YEAR.findall(wording))
-    if grammatical and re.search(
+    if (ordinal or relative) and re.search(
+        r"\b(?:котор[а-я]+|кто отвечает|кто следит|происходит|"
+        r"who (?:owns|runs|manages|uses)|whose|that (?:we|they|you))\b", wording
+    ):
+        return False
+    if (grammatical or relative or ordinal) and re.search(
         r"\b(?:release|version|build|issue|ticket|model|update|plans?|hypothesis|"
         r"верси\w*|релиз\w*|сборк\w*|гипотез\w*|предполож\w*)\b", text
     ):
         return False
     if years and _NOT_FINISHED.search(text):
         return False
-    if not _YEAR_EVENT.search(text) and not (narrative and years) and not grammatical:
+    if not (relative or ordinal or _YEAR_EVENT.search(text) or (narrative and years) or grammatical):
         return None
-    if years and _NON_EVENT.search(text):
+    if (years or relative) and _NON_EVENT.search(text):
         return False
-    if not years:
+    if not years and not relative:
         # A release number or issue suffix cannot serve as a calendar anchor.
         return False if re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text) else None
     if any(int(year) >= datetime.now(timezone.utc).year for year in years):
@@ -321,7 +340,11 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
             and re.fullmatch(r"(?:откуда|где|когда|куда) [а-я]+(?:л|лся|лась|лись|лось|ли|ла|ло)", clause)
         )
         wording = _NAME.sub(" ", clause)
-        dated = _CALENDAR_YEAR.search(clause) or (narrative and _NARRATIVE_YEAR.search(wording))
+        dated = (
+            _CALENDAR_YEAR.search(clause)
+            or _RELATIVE_PAST.search(wording)
+            or (narrative and _NARRATIVE_YEAR.search(wording))
+        )
         if not dated and (
             re.search(r"[?;]\s*\w", text) or (not index and not shares_subject)
         ):
@@ -502,11 +525,63 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
         result = {**result, "status": "weak", "reason": "verified_clause_sources"}
     if not explicit_scope(request) and verified_refusal(request.query, result, memories):
         result = {**result, "status": "weak", "reason": "verified_clause_sources"}
-    if result.get("reason") == "low_query_coverage" and result.get("status") == "none":
+    if (result.get("status"), result.get("reason")) in {
+        ("none", "low_query_coverage"),
+        ("weak", "partial_query_coverage"),
+    }:
         from .retrieval_report_evidence import recover_report
 
         result = recover_report(request, memories, result)
     return evidence_window(result, memories)
+
+
+def _context_check(request, rows, signals):
+    """A model context vote may contain one independently verifiable test count."""
+    from .rerank_parsing import LISTWISE_CONTEXT_SCORE
+    from .retrieval_readings import completed_check_span
+    from .retrieval_record_time import record_time
+    from .retrieval_supporting import _flag, _number
+
+    project = _project(rows[0]) if rows else None
+    if (
+        not project
+        or getattr(request, "project", None) not in (None, project)
+        or explicit_scope(request)
+        or getattr(request, "offset", 0)
+        or signals.get("time_intent") not in (None, "current")
+        or signals.get("possible_conflict")
+        or signals.get("open_temporal_conflict")
+        or not references(request.query)
+    ):
+        return None
+    proof = None
+    for pos, row in enumerate(rows, 1):
+        if _project(row) != project or any(
+            _flag(row, k) for k in (
+                "possible_conflict", "open_temporal_conflict", "no_direct_answer",
+                "reviewed_relevance", "time_evidence",
+            )
+        ):
+            return None
+        body = row.get("content") or row.get("memory") or ""
+        span = check_span(request.query, body)
+        if not span:
+            continue
+        if (
+            proof
+            or pos > 5
+            or (row.get("metadata") or {}).get("project", project) != project
+            or any(
+                layer.get("lifecycle") not in (None, "active") or layer.get("archived_at")
+                for layer in (row, row.get("metadata") or {})
+            )
+            or _number(row, "llm_rerank_score") != LISTWISE_CONTEXT_SCORE
+            or completed_check_span(request.query, body) != span
+            or record_time(row, now=datetime.now(timezone.utc)) in {"expired", "future", "conflict"}
+        ):
+            return None
+        proof = {"part": 1, "position": pos, "start": span[0], "end": span[1]}
+    return proof
 
 
 def _evaluate(request: Any, memories: list[dict]) -> dict:
@@ -554,6 +629,16 @@ def _evaluate(request: Any, memories: list[dict]) -> dict:
             )
         ]
         if len(matches) != 1:
+            if (
+                not matches
+                and (base.get("status") != "none" or base.get("reason") == "low_query_coverage")
+                and (proof := _context_check(request, memories, signals))
+            ):
+                return {
+                    "status": "weak",
+                    "reason": "verified_check_count",
+                    "signals": {**signals, "local_evidence": [proof]},
+                }
             if base.get("status") != "none":
                 result.update(status="none", reason="unverified_counter")
             return result
@@ -694,9 +779,9 @@ async def lookup_parts(
     parts = split_parts(query)
     if not parts:
         return {}
-    coverage = assess_parts(query, rank_parts(query, hits)[: len(parts) + 1], {})[
-        "signals"
-    ]["parts"]
+    from .retrieval_parts import initial_coverage, resolved_parts
+
+    coverage = initial_coverage(query, hits)
     missing = [
         part
         for part, position in zip(parts, coverage["positions"], strict=True)
@@ -713,6 +798,9 @@ async def lookup_parts(
         return {}
 
     searches = clause_queries(parts)
+    for part, resolved in zip(parts, resolved_parts(parts), strict=True):
+        if searches[part] == part:
+            searches[part] = resolved
 
     deadline = clock + budget
     pressure = under_pressure()
@@ -770,13 +858,23 @@ async def lookup_parts(
             return [], "timed_out", 0
 
     # A slow second clause must not erase the first completed batch.
-    results = await asyncio.gather(*(bounded(part) for part in missing))
+    # One page per distinct search text within this request. A local page
+    # belongs only to its own clause. Never share filters or retries across calls.
+    keys = [(part in local, part if part in local else searches[part]) for part in missing]
+    unique = dict(zip(keys, missing, strict=True))
+    pages = await asyncio.gather(*(bounded(part) for part in unique.values()))
+    by_key = dict(zip(unique, pages, strict=True))
+    results = [by_key[key] for key in keys]
     batches = {part: rows for part, (rows, _, _) in zip(missing, results, strict=True)}
     if diagnostics is not None:
-        diagnostics.extend(
-            {"part": parts.index(part) + 1, "status": status, "count": len(rows)}
-            for part, (rows, status, _) in zip(missing, results, strict=True)
-        )
+        seen = set()
+        for part, key, (rows, status, _) in zip(missing, keys, results, strict=True):
+            if key in seen and status == "completed":
+                status = "reused"
+            diagnostics.append(
+                {"part": parts.index(part) + 1, "status": status, "count": len(rows)}
+            )
+            seen.add(key)
     target = retry_target(parts, missing, results, project, supported)
     if target and deadline - time.perf_counter() >= 0.1:
         page, status, _ = await bounded(target, 8)

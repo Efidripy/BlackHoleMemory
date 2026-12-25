@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from .paid_llm_metrics import _METRIC_LOCK, record_rerank_usage
-from .rerank_parsing import _parse_listwise, _parse_listwise3
+from .rerank_parsing import _parse_listwise, _parse_listwise3, listwise_grades
 from .rerank_passages import focused_passage
 from . import rerank_review
 from .retrieval_evidence import _tokens
@@ -575,13 +575,7 @@ async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[s
                     _request_listwise3(client, endpoint, model, query, selected, timeout_s),
                     timeout=timeout_s,
                 )
-                scores = [4.0] * len(selected)
-                for cid in irrelevant:
-                    scores[cid - 1] = 1.5
-                for cid in context:
-                    scores[cid - 1] = 4.6
-                for rank, cid in enumerate(direct):
-                    scores[cid - 1] = max(5.0, 10.0 - 0.35 * rank)
+                scores = listwise_grades(len(selected), direct, context, irrelevant)
             else:
                 order, answers = await asyncio.wait_for(
                     _request_listwise(client, endpoint, model, query, selected, timeout_s),

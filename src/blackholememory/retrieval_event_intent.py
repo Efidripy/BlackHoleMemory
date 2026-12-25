@@ -102,14 +102,14 @@ _OPENING = re.compile(
 # ("which painted doors") and most reduced relatives ("doors painted red").
 _SUBJECT_PAST = re.compile(
     r"^(?:who |what |(?:which|what|how many) (?:(?!(?:who|that|which)\b)[a-z]+ ){1,5})"
-    r"(?:[a-z]+ly )?(?:[a-z]{3,}ed|made) "
-    r"(?:the|an?|this|that|its|their|our|it)\b"
+    r"(?:[a-z]+ly )?(?:[a-z]{3,}ed|made|held|found|brought|took|kept) "
+    r"(?:the|an?|this|that|its|their|our|it|them)\b"
 )
 # The Russian past marker follows the stem vowel and takes gender, number
 # and reflexive endings. Do not treat a noun in a prepositional phrase or
 # an interrogative noun group as the predicate.
 _RUSSIAN_PAST = re.compile(
-    r"\b[а-я]{3,}(?:ал|ил|ял|нул)(?:ся|[аои](?:сь)?)?\b"
+    r"\b(?:[а-я]{3,}(?:ал|ил|ял|нул)(?:ся|[аои](?:сь)?)?|наш(?:ел|л[аои]))\b"
 )
 _NOUN_CONTEXT = re.compile(
     r"\b(?:где|как|что|за|в|на|от|из|для|у|с|по|о|без|до|про|через|како[йе]|какие|какая|какую|"

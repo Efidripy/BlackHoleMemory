@@ -93,9 +93,9 @@ class _Queue:
 
 
 _PRIMARY = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
-# Permit at most two requests that have already finished their primary
-# provider reads to hydrate/rank while the next pair starts its reads.
-_FINISHING = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT)
+# Allow one additional request to hydrate or rank while a pair is waiting
+# for complementary evidence. All SDK reads still share four worker slots.
+_FINISHING = threading.BoundedSemaphore(BHM_SEARCH_PRIMARY_LIMIT + 1)
 _SEARCH_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
 _PROVIDER_QUEUE = _Queue(BHM_SEARCH_PROVIDER_QUEUE_LIMIT)
 _FIRST_RELEASE = threading.Event()
@@ -164,8 +164,11 @@ async def admit(busy):
     grace = 0.0
     if not _FIRST_RELEASE.is_set():
         grace = max(0.0, _PROVIDER_CUTOFF - BHM_SEARCH_PROVIDER_BUDGET_SECONDS)
-    elif _SEARCH_QUEUE.depth() >= 3 * BHM_SEARCH_PRIMARY_LIMIT:
-        grace = min(3.0, max(0.0, _PROVIDER_CUTOFF - BHM_SEARCH_PROVIDER_BUDGET_SECONDS))
+    elif (depth := _SEARCH_QUEUE.depth()) >= 3 * BHM_SEARCH_PRIMARY_LIMIT:
+        # A long FIFO tail can borrow one extra second. Leave at least
+        # six seconds after admission before the shared scorer cutoff.
+        extension = 4.0 if depth >= 5 * BHM_SEARCH_PRIMARY_LIMIT else 3.0
+        grace = min(extension, max(0.0, _PROVIDER_CUTOFF - BHM_SEARCH_PROVIDER_BUDGET_SECONDS))
     try:
         await _SEARCH_QUEUE.acquire(
             _PRIMARY, min(state.deadline, start + BHM_SEARCH_ADMISSION_SECONDS) + grace, busy

@@ -37,6 +37,21 @@ _MONTH_NUMBERS = {
 }
 _MONTH = "|".join(_MONTH_NUMBERS)
 _IN_MONTH = "январе феврале марте апреле мае июне июле августе сентябре октябре ноябре декабре".split()
+_PERIOD = rf"осенью|весной|зимой|летом|начале|конце|середине|{'|'.join(_IN_MONTH)}"
+_PERIOD_YEAR = re.compile(rf"\b({_PERIOD}) (?:19|20)\d{{2}}\b")
+_RU_YEAR = re.compile(
+    r"\b(?:в (?P<year>[1-9]\d{3})[‑-]м(?! (?:доме|разделе|выпуске|релизе|пункте|номере)\b)|"
+    rf"(?P<period>{_PERIOD}) "
+    r"(?P<period_year>[1-9]\d{3})[‑-]го)(?![\w/‑-]|\.\w)"
+)
+
+
+def expand_calendar_years(text: str) -> str:
+    """Expand Russian ordinal endings only in calendar phrases, never IDs."""
+    return _RU_YEAR.sub(
+        lambda m: f"в {m['year']} году" if m["year"] else f"{m['period']} {m['period_year']} года",
+        text,
+    )
 
 
 def report_months(title: str) -> set[str]:
@@ -166,6 +181,7 @@ class TimeIntent:
     event_year: int | None = None
     needs_day: bool = False
     prior_subject: frozenset[str] = frozenset()
+    event_period: str | None = None
 
 
 def _dates(text: str) -> tuple[date, ...]:
@@ -191,9 +207,9 @@ _ORDER_CHOICE = re.compile(
     r"\bчто\b[^?!;]{0,80}\b[а-я]{2,}(?:ют|ут|ят|ат|ется|ются|ится|ятся) раньше\b"
     r"[^?!;]{0,60}[,:—-]\s*[^?!;,]{1,60}\bили\s+\w"
 )
-_YEAR = re.compile(r"(?<![\w.-])(?:19|20)\d{2}(?!\w|\.\d|-\d)")
+_YEAR = re.compile(r"(?<![\w.-])(?:19|20)\d{2}(?![\w/‑-]|\.\w)")
 _YEAR_CONTEXT = re.compile(
-    r"\b(?:(?:in|during|at|for|of)(?: the| its)?|в|на) ((?:19|20)\d{2})\b"
+    rf"\b(?:(?:in|during|at|for|of)(?: the| its)?|в|на|{_PERIOD}) ((?:19|20)\d{{2}})\b"
 )
 _NON_EVENT = re.compile(
     r"\b(?:planned|scheduled|proposed|expected|will|would|future|tomorrow|next year|"
@@ -245,8 +261,9 @@ def _quoted_event(intent: TimeIntent, content: str, now: datetime) -> bool:
     year = intent.event_year
     if not year or year >= now.year:
         return False
-    topics = intent.topics - {str(year), "date", "day", "many", "дата", "дату"}
-    for sentence in _PART.split(content.casefold().replace("ё", "е")):
+    period = intent.event_period
+    topics = intent.topics - {str(year), period, "date", "day", "many", "дата", "дату"}
+    for sentence in _PART.split(expand_calendar_years(content.casefold().replace("ё", "е"))):
         if any(pattern.search(sentence) for pattern in (_NON_EVENT, _CURRENT, _CHANGE)):
             continue
         if intent.prior_subject and not (
@@ -262,7 +279,15 @@ def _quoted_event(intent: TimeIntent, content: str, now: datetime) -> bool:
         years = set(_YEAR.findall(_DATE.sub(" ", normalized)))
         if any(day.year != year for day in days) or years - {str(year)}:
             continue
-        if days or (not intent.needs_day and str(year) in _YEAR_CONTEXT.findall(sentence)):
+        # A match on the year cannot certify a different month or season.
+        if period and (
+            (not days and period not in _PERIOD_YEAR.findall(normalized))
+            or any(_IN_MONTH[day.month - 1] != period for day in days)
+        ):
+            continue
+        if days or (
+            not intent.needs_day and years and str(year) in _YEAR_CONTEXT.findall(sentence)
+        ):
             return True
     return False
 
@@ -270,7 +295,7 @@ def _quoted_event(intent: TimeIntent, content: str, now: datetime) -> bool:
 def parse_time(query: str) -> TimeIntent | None:
     if not query or len(query) > 1024:
         return None
-    text = _NAMED_DAY.sub(_normalize_day, query.casefold().replace("ё", "е"))
+    text = _NAMED_DAY.sub(_normalize_day, expand_calendar_years(query.casefold().replace("ё", "е")))
     dates, versions = _dates(text), _versions(text)
     if dates:
         versions += tuple(sorted(release_labels(text)))
@@ -279,6 +304,18 @@ def parse_time(query: str) -> TimeIntent | None:
     temporal = text
     if re.search(r"\b(?:must|should|need to|have to|required to)\b", text):
         temporal = re.sub(r"\bbefore (?=[a-z]{3,}ing\b)", "", text)
+    if (
+        "before" in text
+        and re.match(r"^(?:how (?:many|much|long|far|early|late)|what|which|when|where)\b", text)
+        and re.search(r"\b(?:do|does|can|must|should|comes?|goes?)\b", text.partition("before")[0])
+        and not _YEAR.search(text)
+        and not re.search(
+            r"\b(?:was|were|had|did|ago|yesterday|previously|originally|last (?:week|month|year)|"
+            r"before [^,;?!]{0,60}[a-z]{3,}ed)\b", text
+        )
+    ):
+        # A present-tense schedule or ordering question has no prior state.
+        temporal = re.sub(r"\bbefore\b(?! and after\b)", "", temporal)
     if re.match(r"^(?:how (?:many|much|long|far|high|low|strong|fast)|what (?:limit|threshold))\b", text) and not re.search(
         r"\b(?:was|were|had|did|[a-z]{3,}ed)\b", text.partition("before")[0]
     ):
@@ -342,9 +379,11 @@ def parse_time(query: str) -> TimeIntent | None:
             benchmark = (counts[0][0].replace(",", ""), counts[0][1], metrics[0], references(text))
     prior_subject = _prior_subject(text) if intent == "past" else frozenset()
     year = _event_year(text, prior_subject) if intent == "past" else None
+    period = _PERIOD_YEAR.search(text) if year else None
     return TimeIntent(
         intent, dates, versions, topics, comparison, why, as_of, benchmark,
         year, bool(year and _DAY_REQUEST.search(text)), prior_subject,
+        period[1] if period else None,
     )
 
 

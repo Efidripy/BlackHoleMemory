@@ -529,3 +529,32 @@ def test_listwise_prompt_excludes_generated_questions():
     block = llm_rerank._listwise3_candidate_text([{"content": text}])[0]
     assert "This is a fact." in block
     assert "invented" not in block
+
+
+def test_listwise_quota_and_transport_errors_keep_ungraded_sources(monkeypatch):
+    from copy import deepcopy
+
+    from blackholememory.retrieval_budget import rerank_in_budget
+    import time
+
+    _configure(monkeypatch)
+    monkeypatch.setenv("BHM_LLM_RERANK_MODE", "listwise3")
+    hits = _hits()
+    old = deepcopy(hits)
+    calls = []
+
+    async def unavailable(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, request=httpx.Request("POST", "http://rerank.test"))
+        raise httpx.ConnectError("unavailable")
+
+    monkeypatch.setattr(_FakeClient, "post", unavailable)
+    for reason in ("http_error", "transport_error"):
+        trace = {}
+        result = asyncio.run(rerank_in_budget(
+            llm_rerank.rerank_hits, "which source?", hits, time.perf_counter(), diagnostics=trace,
+        ))
+        assert trace["status"] == "failed" and trace["reason"] == reason
+        assert result == old == hits
+    assert len(calls) == 2

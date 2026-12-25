@@ -79,6 +79,13 @@ def check_span(part: str, content: str) -> tuple[int, int] | None:
     direct = measurement_span(part, content) or counter_span(part, content)
     if direct:
         return direct
+    return completed_check_span(part, content)
+
+
+def completed_check_span(part: str, content: str) -> tuple[int, int] | None:
+    """Bind the subject in Done to an unambiguous reading in Checks."""
+    if len(content) > 12288 or len(part) > 512:
+        return None
     query = part.strip().removesuffix("?")
     graph = _GRAPH_QUERY.fullmatch(query)
     if not graph and not _TEST_QUERY.match(query):

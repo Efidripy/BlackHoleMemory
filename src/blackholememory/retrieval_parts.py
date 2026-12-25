@@ -22,6 +22,7 @@ from .retrieval_readings import check_request, check_span, inherit_metric
 from .retrieval_supporting import (
     _APPENDIX as _SEARCH_TERMS,
     _HEADER,
+    _QUOTED,
     _WORD,
     _anchors,
     _literal,
@@ -33,7 +34,7 @@ _MAX_PARTS = 6
 _QUESTION = (
     r"(?:как(?:ой|ая|ое|ие|ую|их|им|ими|ом|ого|ому|ов[аоы]?)?|где|что|чем|чего|чему|кто|когда|"
     r"почему|зачем|куда|откуда|сколько|"
-    r"how|where|when|who|why|what|which|whose|can|does|did|is|are)\b"
+    r"how|where|when|who|why|what|which|whose|can|does|did|is|are|do(?=\s+(?:I|we|you|they)\b))\b"
 )
 _BOUNDARY = re.compile(
     rf"(?:\?\s+|;\s*|\n+)(?:(?:и|а|and)\s+)?|"
@@ -79,7 +80,7 @@ def split_parts(query: str) -> list[str]:
         return []
     # Keep reported facts attached to the verb ("verify that ...").
     query = re.sub(
-        r"(?i)\b((?:убед|убежда|провер|подтверд|выясн)\w+),\s+(?=что\b)|"
+        r"(?i)\b((?:убед|убежда|провер|подтверд|выясн|сообщ|сказа|указа)\w+),\s+(?=что\b)|"
         r"\b(после того|до того|перед тем),\s+(?=как\b)",
         r"\1\2 ",
         query,
@@ -107,6 +108,44 @@ def split_parts(query: str) -> list[str]:
     if len({part.casefold() for part in parts}) != len(parts):
         return []
     return parts
+
+
+_PRONOUN = re.compile(
+    r"(?i)(?<![\w.-])(?:it|its|them|their|он[аои]?|его|е[её]|их|ему|ей|"
+    r"н[её]м|него|не[её]|ней|ними|них|нему|ним)(?![\w-]|\.\w)"
+)
+
+
+def _subject(part: str) -> str | None:
+    """Only inherit one contiguous name, never a choice between entities."""
+    words = _WORD.findall(part)
+    required, quoted = _anchors(part, words)
+    required = {word for word in required if not word.isdecimal()}
+    if quoted:
+        if len(quoted) != 1 or required.difference(quoted[0]):
+            return None
+        return _QUOTED.search(part)[0]
+    matches = [m for m in _WORD.finditer(part) if _literal(m[0]) in required]
+    if not matches or len(matches) > 5:
+        return None
+    phrase = part[matches[0].start() : matches[-1].end()]
+    if phrase.split() != [m[0] for m in matches]:
+        return None
+    return phrase
+
+
+def resolved_parts(parts: list[str]) -> list[str]:
+    """Resolve unambiguous follow-ups without changing original evidence keys."""
+    result = parts.copy()
+    for i, part in enumerate(parts[1:], 1):
+        if not _PRONOUN.search(part) or any(_anchors(part, _WORD.findall(part))):
+            continue
+        subject = _subject(result[i - 1])
+        if subject and len(_PRONOUN.findall(part)) == 1:
+            resolved = _PRONOUN.sub(lambda _: subject, part)
+            if len(resolved) <= 512:
+                result[i] = resolved
+    return result
 
 
 def _project(record: dict) -> str:
@@ -295,7 +334,14 @@ def _coverage(
     parts: list[str], records: list[dict], *, as_of=None
 ) -> list[dict[int, tuple[int, int]]]:
     """One source must support a clause, including what distinguishes it."""
-    parts = inherit_metric(parts)
+    original = inherit_metric(parts)
+    parts = resolved_parts(original)
+    ambiguous = {
+        i for i in range(1, len(parts))
+        if parts[i] == original[i] and _PRONOUN.search(parts[i])
+        and not any(_anchors(parts[i], _WORD.findall(parts[i])))
+        and any(_anchors(parts[i - 1], _WORD.findall(parts[i - 1])))
+    }
     strict = [check_request(p) for p in parts]
     terms = [set(_concepts(_words(part))) for part in parts]
     actions = [
@@ -341,6 +387,8 @@ def _coverage(
         if origin < 0:
             continue
         for i, part in enumerate(parts):
+            if i in ambiguous:
+                continue
             span = _measurement(part, passage) or check_span(part, passage)
             if span:
                 covered[i] = origin + span[0], origin + span[1]
@@ -348,8 +396,12 @@ def _coverage(
             sentence = passage[start:end]
             present = _concepts(_words(sentence)).keys()
             for index, part in enumerate(parts):
-                if strict[index] or index in covered or not (terms[index] & present):
+                if index in ambiguous or strict[index] or index in covered or not (terms[index] & present):
                     continue
+                if part != original[index]:
+                    focus = _concepts(_words(_PRONOUN.sub(" ", original[index]))).keys()
+                    if not (focus & present) or not present - terms[index] - _GENERIC:
+                        continue
                 if not all(delta & present for delta in differences[index]):
                     continue
                 if actions[index] and (
@@ -433,6 +485,7 @@ def _anchor_positions(parts, records, positions):
     with a terse statement. Locate names and identifiers in the body without
     allowing a heading, the generated appendix or another project to supply them.
     """
+    parts = resolved_parts(parts)
     concepts = [set(_concepts(_words(part))) - _GENERIC for part in parts]
     anchors = []
     for part in parts:
@@ -492,12 +545,10 @@ def _anchor_positions(parts, records, positions):
     return located
 
 
-def rank_parts(query: str, records: list[dict]) -> list[dict]:
-    """Reserve one slot per independent clause in addition to the lead."""
-    parts = split_parts(query)
-    if not parts or len(records) < 3:
-        return records
-    support = _coverage(parts, records)
+def _ranked_indices(parts, records, support):
+    indices = list(range(len(support)))
+    if len(indices) < 3:
+        return indices
     slots = [
         i
         for i in range(1, len(support))
@@ -514,10 +565,28 @@ def rank_parts(query: str, records: list[dict]) -> list[dict]:
         order.remove(best)
         order.insert(pos, best)
         covered.update(support[best])
-    ranked = records.copy()
     for slot, index in zip(slots, order):
-        ranked[slot] = records[index]
-    return ranked
+        indices[slot] = index
+    return indices
+
+
+def rank_parts(query: str, records: list[dict]) -> list[dict]:
+    """Reserve one slot per independent clause in addition to the lead."""
+    parts = split_parts(query)
+    if not parts or len(records) < 3:
+        return records
+    indices = _ranked_indices(parts, records, _coverage(parts, records))
+    return [records[i] for i in indices] + records[len(indices) :]
+
+
+def initial_coverage(query: str, hits: list[dict]) -> dict:
+    """Reuse the ranking proof when inspecting the first candidate per clause."""
+    parts = split_parts(query)
+    if not parts:
+        return {}
+    support = _coverage(parts, hits)
+    prefix = _ranked_indices(parts, hits, support)[: len(parts) + 1]
+    return _part_detail(parts, [hits[i] for i in prefix], [support[i] for i in prefix])
 
 
 def supported_tail(query, result, memories):
@@ -619,12 +688,7 @@ def evidence_window(result: dict, memories: list[dict]) -> dict:
     return {**result, "signals": {**signals, "evidence_window": window}}
 
 
-def assess_parts(query: str, memories: list[dict], base: dict, *, as_of=None) -> dict:
-    """Expose only source positions on this page. Never increase confidence."""
-    parts = split_parts(query)
-    if not parts:
-        return base
-    support = _coverage(parts, memories, as_of=as_of)
+def _part_detail(parts, memories, support):
     positions = [
         next((i for i, row in enumerate(support, 1) if part in row), None)
         for part in range(len(parts))
@@ -644,8 +708,18 @@ def assess_parts(query: str, memories: list[dict], base: dict, *, as_of=None) ->
             detail["located"] = sum(pos is not None for pos in located)
             if not covered:
                 detail["status"] = "context_only"
+    return detail
+
+
+def assess_parts(query: str, memories: list[dict], base: dict, *, as_of=None) -> dict:
+    """Expose only source positions on this page. Never increase confidence."""
+    parts = split_parts(query)
+    if not parts:
+        return base
+    support = _coverage(parts, memories, as_of=as_of)
+    detail = _part_detail(parts, memories, support)
     evidence = []
-    for part, position in enumerate(positions):
+    for part, position in enumerate(detail["positions"]):
         if position is not None:
             start, end = support[position - 1][part]
             evidence.append(
@@ -657,6 +731,6 @@ def assess_parts(query: str, memories: list[dict], base: dict, *, as_of=None) ->
         "part_evidence": evidence,
     }
     result = {**base, "signals": signals}
-    if not complete and base.get("status") == "confident":
+    if detail["status"] != "complete" and base.get("status") == "confident":
         result.update(status="weak", reason="incomplete_parts")
     return result
