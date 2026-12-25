@@ -8,7 +8,12 @@ from datetime import datetime, timezone
 
 from .retrieval_corroboration import missing_subjects
 from .retrieval_language import _concepts, _words
-from .retrieval_observations import observation, registry_reading
+from .retrieval_observations import (
+    observation,
+    parallel_suites,
+    registry_reading,
+    suite_reading,
+)
 from .retrieval_parts import _passage, _project, _source, split_parts
 from .retrieval_readings import check_request
 from .retrieval_record_time import record_time
@@ -754,7 +759,8 @@ def recover_report(request, rows: list[dict], result: dict) -> dict:
     parts = split_parts(query) or [query]
     if partial and (len(parts) < 2 or len(parts) != incomplete.get("total")):
         return result
-    if len(parts) > 3 or any(check_request(part) for part in parts):
+    suites = parallel_suites(parts)
+    if len(parts) > 3 or (not suites and any(check_request(part) for part in parts)):
         return result
     now = datetime.now(timezone.utc)
     records = []
@@ -792,11 +798,17 @@ def recover_report(request, rows: list[dict], result: dict) -> dict:
     for index, part in enumerate(parts, 1):
         keys = set(lookup_keys(part, query=True))
         terms = _terms(_MONTH_DAY.sub("", part.casefold())) - _terms(" ".join(keys))
-        matches = [
-            (pos, span)
-            for pos, row, fields in records
-            if (span := _match(part, row, fields, keys, terms))
-        ]
+        matches = []
+        for pos, row, fields in records:
+            if suites:
+                passage = _passage(row)
+                if not _source(row).startswith(passage):
+                    continue
+                span = suite_reading(suites[index - 1], passage, fields)
+            else:
+                span = _match(part, row, fields, keys, terms)
+            if span:
+                matches.append((pos, span))
         # A session record and a checkpoint may repeat the exact same check.
         # Different readings are ambiguous, even if one of them ranks higher.
         if len({_source(page[pos - 1])[slice(*span)] for pos, span in matches}) != 1:

@@ -35,7 +35,8 @@ def _tokenize_text(text: str) -> set[str]:
 def _token_jaccard_tokens(left_tokens: set[str], right_tokens: set[str]) -> float:
     if not left_tokens or not right_tokens:
         return 0.0
-    return len(left_tokens & right_tokens) / len(left_tokens | right_tokens)
+    common = len(left_tokens & right_tokens)
+    return common / (len(left_tokens) + len(right_tokens) - common)
 
 
 def mmr_select(
@@ -69,40 +70,29 @@ def mmr_select(
         normalized = [((score - minimum) / spread) if spread > 0 else 1.0 for score in scores]
 
     remaining = set(range(len(texts)))
-    selected: list[int] = []
+    # The maximum overlap with the selected set can only increase. Each
+    # newly selected text contributes exactly one comparison per survivor.
+    overlaps = [0.0] * len(texts)
     result: list[MmrSelection] = []
-    while remaining and len(selected) < target_limit:
+    while remaining and len(result) < target_limit:
         best_index = max(
             remaining,
             key=lambda index: (
-                _candidate_mmr_score(index, selected, token_sets, normalized, lambda_param),
+                lambda_param * normalized[index] - (1.0 - lambda_param) * overlaps[index],
                 normalized[index],
                 -index,
             ),
         )
-        redundancy = _candidate_redundancy(best_index, selected, token_sets)
+        redundancy = overlaps[best_index]
         score = lambda_param * normalized[best_index] - (1.0 - lambda_param) * redundancy
-        selected.append(best_index)
         remaining.remove(best_index)
         result.append(MmrSelection(best_index, round(score, 6), round(redundancy, 6)))
+        if len(result) < target_limit:
+            for index in remaining:
+                overlaps[index] = max(
+                    overlaps[index], _token_jaccard_tokens(token_sets[index], token_sets[best_index])
+                )
     return result
-
-
-def _candidate_redundancy(index: int, selected: list[int], token_sets: Sequence[set[str]]) -> float:
-    if not selected:
-        return 0.0
-    return max(_token_jaccard_tokens(token_sets[index], token_sets[other]) for other in selected)
-
-
-def _candidate_mmr_score(
-    index: int,
-    selected: list[int],
-    token_sets: Sequence[set[str]],
-    normalized_relevance: Sequence[float],
-    lambda_param: float,
-) -> float:
-    redundancy = _candidate_redundancy(index, selected, token_sets)
-    return lambda_param * normalized_relevance[index] - (1.0 - lambda_param) * redundancy
 
 
 __all__ = ["MmrSelection", "mmr_select", "token_jaccard_similarity"]

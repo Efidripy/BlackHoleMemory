@@ -102,14 +102,15 @@ _OPENING = re.compile(
 # ("which painted doors") and most reduced relatives ("doors painted red").
 _SUBJECT_PAST = re.compile(
     r"^(?:who |what |(?:which|what|how many) (?:(?!(?:who|that|which)\b)[a-z]+ ){1,5})"
-    r"(?:[a-z]+ly )?(?:[a-z]{3,}ed|made|held|found|brought|took|kept) "
-    r"(?:the|an?|this|that|its|their|our|it|them)\b"
+    r"(?:[a-z]+ly )?(?:[a-z]{3,}ed|made|held|found|brought|took|kept|paid|became) "
+    r"(?:(?:in |out )?(?:for |of ))?(?:the|an?|this|that|its|their|our|it|them)\b"
 )
 # The Russian past marker follows the stem vowel and takes gender, number
 # and reflexive endings. Do not treat a noun in a prepositional phrase or
 # an interrogative noun group as the predicate.
 _RUSSIAN_PAST = re.compile(
-    r"\b(?:[а-я]{3,}(?:ал|ил|ял|нул)(?:ся|[аои](?:сь)?)?|наш(?:ел|л[аои]))\b"
+    r"\b(?:[а-я]{3,}(?:ал|ил|ял|нул)(?:ся|[аои](?:сь)?)?|наш(?:ел|л[аои])|"
+    r"(?:от|при|у|вы|пере|про|до)?вез(?:ли|ла|ло)|начал(?:ся|ась|ось|ись))\b"
 )
 _NOUN_CONTEXT = re.compile(
     r"\b(?:где|как|что|за|в|на|от|из|для|у|с|по|о|без|до|про|через|како[йе]|какие|какая|какую|"
@@ -124,13 +125,17 @@ _NON_PREDICATE = re.compile(
 
 def dated_predicate(clause: str) -> bool:
     """Recognize a past predicate only inside a separately dated question."""
-    wording = " ".join(re.sub(r'«[^»]+»|"[^"]+"', " ", clause).split())
+    # Keep a noun boundary before a predicate. Removing a quoted name
+    # entirely can put a preceding adjective next to the verb.
+    wording = " ".join(re.sub(r'«[^»]+»|"[^"]+"', " subject ", clause).split())
     if _NON_PREDICATE.search(wording):
         return False
-    if _SUBJECT_PAST.match(wording):
+    if _SUBJECT_PAST.match(wording) or re.match(
+        r"^(?:what|when|who|why|where|how|which) did \w", wording
+    ):
         return True
     if not re.match(
-        r"^(?:(?:по|с|в|на|из|к) )?(?:кто|что|где|когда|почему|зачем|"
+        r"^(?:(?:по|с|в|на|из|из-за|к) )?(?:кто|что|чего|где|когда|почему|зачем|"
         r"куда|откуда|как[а-я]*|сколько|чем|кому|кого)\b",
         wording,
     ):

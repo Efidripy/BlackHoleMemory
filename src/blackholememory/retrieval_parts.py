@@ -669,7 +669,15 @@ def evidence_window(result: dict, memories: list[dict]) -> dict:
     located = parts.get("candidate_positions", positions)
     required = max((p for p in located if p), default=0)
     if not all(positions):
-        required = max(required, 5 if len(positions) == 2 else 7)
+        # With no verified clause and no model ranking, two topic matches
+        # in the head can easily be duplicates. Let the reader inspect the
+        # entire bounded page without treating any extra row as proof.
+        ungraded_pair = len(positions) == 2 and not any(positions) and all(
+            row.get("llm_rerank_score") is None
+            and (row.get("metadata") or {}).get("llm_rerank_score") is None
+            for row in memories[:available]
+        )
+        required = max(required, 7 if ungraded_pair or len(positions) != 2 else 5)
     if conflict:
         # A single marked record does not locate the opposing account.
         # In that case read the whole bounded prefix, even for a simple query.

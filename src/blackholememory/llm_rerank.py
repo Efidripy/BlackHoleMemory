@@ -19,6 +19,7 @@ from .rerank_parsing import _parse_listwise, _parse_listwise3, listwise_grades
 from .rerank_passages import focused_passage
 from . import rerank_review
 from .retrieval_evidence import _tokens
+from .retrieval_conditions import consensus_skip
 from .retrieval_references import references
 from .rerank_cache import Grades, ScoreCache, score_key
 from .retrieval_budget import model_timeout_seconds, record_rerank_outcome
@@ -530,8 +531,9 @@ async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[s
         return hits if isinstance(hits, list) else list(hits)
     query = query.strip()  # The cache and the actual model request must see the same question.
     if _confident_head(hits) and not _needs_evidence_review(query, hits):
-        record_rerank_outcome("skipped", "confident_head")
-        return hits if isinstance(hits, list) else list(hits)
+        if reason := consensus_skip(query, hits):
+            record_rerank_outcome("skipped", reason)
+            return hits if isinstance(hits, list) else list(hits)
     base_url, model, top_n, concurrency, timeout_s = config
     selected = list(hits[:top_n])
     if not selected:

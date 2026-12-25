@@ -338,18 +338,26 @@ async def _prepare_federated_query_embedding(project_name: str, query: str) -> t
 
     started = time.perf_counter()
 
+    model_key = f"{settings.mem0_embedding_model}:{settings.mem0_embedding_dims}"
+    prefixed_query = f"{os.environ.get('BHM_QUERY_EMBED_PREFIX', '')}{query}"
+    key = embedding_cache_key(prefixed_query, model_key)
+
     def prepare() -> Any:
-        model_key = f"{settings.mem0_embedding_model}:{settings.mem0_embedding_dims}"
-        prefixed_query = f"{os.environ.get('BHM_QUERY_EMBED_PREFIX', '')}{query}"
-        cached = _QUERY_EMBEDDING_CACHE.get(embedding_cache_key(prefixed_query, model_key))
-        if cached is not None:
+        # A concurrent worker may have filled the cache while we queued.
+        if (cached := _QUERY_EMBEDDING_CACHE.get(key)) is not None:
             return cached
         memory = get_project_mem0_memory(project_name)
         return _cached_query_embedding(memory, query)
 
+    async def dispatch() -> Any:
+        # Keep the stage deadline and timing even when no SDK slot is needed.
+        if (cached := _QUERY_EMBEDDING_CACHE.get(key)) is not None:
+            return cached
+        return await _run_bounded_provider_call(prepare)
+
     embedding = await admission.call(
         "embedding_preparation", BHM_FEDERATED_EMBEDDING_PREPARATION_TIMEOUT_SECONDS,
-        lambda: _run_bounded_provider_call(prepare), _consume_late_read_worker, EmbeddingPreparationTimeout,
+        dispatch, _consume_late_read_worker, EmbeddingPreparationTimeout,
     )
     return embedding, (time.perf_counter() - started) * 1000.0
 
@@ -378,7 +386,6 @@ def _strict_retrieval_hits(
     review_scope: bool = False,
 ) -> list[dict]:
     """Only SQLite owns content, lifecycle, project and typed-filter decisions."""
-    source_ids: list[str] = []
     hit_ids: dict[int, str] = {}
     for index, hit in enumerate(hits):
         metadata = hit.get("metadata") if isinstance(hit.get("metadata"), Mapping) else {}
@@ -390,8 +397,7 @@ def _strict_retrieval_hits(
         ).strip()
         if source_id:
             hit_ids[index] = source_id
-            if source_id not in source_ids:
-                source_ids.append(source_id)
+    source_ids = list(dict.fromkeys(hit_ids.values()))
     if not source_ids:
         return []
 

@@ -209,7 +209,7 @@ _ORDER_CHOICE = re.compile(
 )
 _YEAR = re.compile(r"(?<![\w.-])(?:19|20)\d{2}(?![\w/‑-]|\.\w)")
 _YEAR_CONTEXT = re.compile(
-    rf"\b(?:(?:in|during|at|for|of)(?: the| its)?|в|на|{_PERIOD}) ((?:19|20)\d{{2}})\b"
+    rf"\b(?:(?:in|during|at|for|of)(?: the| its)?|[a-z]+['’]s?|в|на|{_PERIOD}) ((?:19|20)\d{{2}})\b"
 )
 _NON_EVENT = re.compile(
     r"\b(?:planned|scheduled|proposed|expected|will|would|future|tomorrow|next year|"
@@ -306,7 +306,7 @@ def parse_time(query: str) -> TimeIntent | None:
         temporal = re.sub(r"\bbefore (?=[a-z]{3,}ing\b)", "", text)
     if (
         "before" in text
-        and re.match(r"^(?:how (?:many|much|long|far|early|late)|what|which|when|where)\b", text)
+        and re.match(r"^(?:how (?:many|much|long|far|early|late|can|do|does|should)|what|which|when|where)\b", text)
         and re.search(r"\b(?:do|does|can|must|should|comes?|goes?)\b", text.partition("before")[0])
         and not _YEAR.search(text)
         and not re.search(

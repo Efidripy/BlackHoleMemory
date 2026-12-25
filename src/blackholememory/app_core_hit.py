@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from . import app_runtime as rt
+from . import retrieval_admission as admission
 from .app_runtime import _env_float
 from .config import settings
 from .embedding_reuse import search_with_precomputed_embedding
@@ -691,7 +692,8 @@ def _search_memory_collection(
     else:
         legacy_collection = local_collection_name(project_name)
         database_path = resolve_runtime_storage_config(runtime_dir=settings.runtime_dir).database_path
-        route = resolve_projection_route(
+        route = admission.resolve_local_route(
+            resolve_projection_route,
             project=project_name,
             legacy_collection=legacy_collection,
             database=database_path,

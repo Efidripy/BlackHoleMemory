@@ -148,9 +148,10 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
         from .retrieval_inflection import same_display_phrase
 
         if not any(
-            same_display_phrase(query, phrase, name)
+            same_display_phrase(query, phrase, match[1])
             for body in bodies
-            for name in _PHRASE.findall(body)
+            for match in _PHRASE.finditer(body)
+            if match[0][0] + match[0][-1] in ('""', "«»", "“”")
         ):
             return True
     # A UUID beginning with a digit can otherwise be parsed as a shorter

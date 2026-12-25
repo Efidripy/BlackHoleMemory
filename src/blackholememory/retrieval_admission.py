@@ -7,8 +7,9 @@ import functools
 import threading
 import time
 from collections import deque
+from concurrent.futures import Future
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -111,6 +112,8 @@ class _Search:
     capacity_wait_ms: float = 0
     embedding_ms: float = 0
     vector_ms: float = 0
+    route_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    routes: dict[tuple, Future] = field(default_factory=dict, repr=False)
 
 
 _SEARCH: ContextVar[_Search | None] = ContextVar("search_admission", default=None)
@@ -227,6 +230,36 @@ def release():
 def remaining():
     deadline = _STAGE_END.get()
     return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+
+def resolve_local_route(resolve, **params):
+    """Share only a live SQLite route read between sibling SDK workers.
+
+    The owner already runs on a provider thread. No work is queued behind
+    the joining worker. Vector searches and authoritative hydration remain
+    independent, and later pages must resolve the binding afresh.
+    """
+    state = _SEARCH.get()
+    if state is None or _STAGE_END.get() is None:
+        return resolve(**params)
+    key = tuple(sorted(params.items()))
+    with state.route_lock:
+        active = state.routes.get(key)
+        if active is None:
+            owner = state.routes[key] = Future()
+    if active is not None:
+        return active.result(timeout=remaining())
+    try:
+        route = resolve(**params)
+    except BaseException as exc:
+        owner.set_exception(exc)
+        raise
+    else:
+        owner.set_result(route)
+        return route
+    finally:
+        with state.route_lock:
+            del state.routes[key]
 
 
 async def submit(executor, slots, busy, worker, *args, **kwargs):

@@ -46,6 +46,85 @@ _REGISTRY = re.compile(
     r"(?i)\bреестре лимитов(?: ресурсов)? \((?:resource )?registry, "
     r"\d{1,9} (?:записей|записи|запись|records?|entries)\)"
 )
+_SUITE_QUERY = re.compile(
+    r"(?i)^(?:сколько (?P<metric>(?:профильных|целевых) тестов прошло )?"
+    r"при (?:закрытии|проверке) |how many (?P<english>focused tests passed )?"
+    r"(?:at|in|during) (?:the (?:closure|review) of )?)"
+    r"(?P<owner>[a-z]{2,12}-\d{1,8}(?:\.\d+)*) (?:для|for) "
+    r"(?P<topic>отч[её]тов|серии|reports?|series) (?P<series>[a-z]{1,6}\d{1,6})$"
+)
+_SUITE_VALUE = re.compile(
+    r"(?i)focused (?:tests? )?\d{1,8} passed(?:/\d{1,8} warnings?)?\.?"
+)
+
+
+def parallel_suites(parts):
+    """Only inherit an omitted metric between two explicitly scoped counts."""
+    if len(parts) != 2:
+        return None
+    left, right = (_SUITE_QUERY.fullmatch(part) for part in parts)
+    if (
+        not left
+        or not right
+        or not (left["metric"] or left["english"])
+        or left["owner"].casefold() == right["owner"].casefold()
+    ):
+        return None
+    return left, right
+
+
+def suite_reading(spec, text, fields):
+    """Bind the suite to its closed work item, excluding totals and other series."""
+    owner, series = spec["owner"].casefold(), spec["series"].casefold()
+    if fields:
+        offset, scope = fields.get("done", fields.get("сделано", (0, "")))
+        start, checks = fields.get("checks", fields.get("проверки", (0, "")))
+        title = fields.get("title", fields.get("заголовок", (0, "")))[1]
+        if (
+            not checks
+            or start <= offset
+            or references(checks)
+            or set(references(title)) - {owner}
+            or _UNSAFE.search(title)
+        ):
+            return None
+    else:
+        # A compact closeout can put the reading directly after the work
+        # sentence. Never reinterpret a malformed multi-line report this way.
+        if len(text) > 1600 or len(text.strip().splitlines()) != 1:
+            return None
+        boundary = re.search(r"(?i)(?<=\. )focused ", text)
+        if not boundary:
+            return None
+        start = boundary.start()
+        scope, checks = text[:start], text[start:]
+        if re.search(r"(?i)\b(?:tests?|тест\w*|pytest|suite|focused|passed)\b", scope):
+            return None
+    subject = scope.partition(";")[0]
+    if (
+        not re.match(
+            rf"(?i)^{re.escape(owner)} (?:closed|completed|заверш[её]н|закрыт)\b",
+            subject,
+        )
+        or _UNSAFE.search(subject)
+        or _UNSAFE.search(checks)
+        or re.search(r"(?i)\b(?:retract\w*|invalid\w*|отозван\w*|неверн\w*)\b", scope)
+        or len(re.findall(r"(?i)\bfocused\b", scope + " " + checks)) != 1
+        or any(
+            key != owner and not key.startswith(series + ".")
+            for key in references(scope)
+        )
+        or set(re.findall(r"(?i)\b[a-z]{1,6}\d{1,6}\b", subject.casefold())) != {series}
+        or (
+            spec["topic"].casefold().startswith(("отч", "report"))
+            and not re.search(r"(?i)\b(?:reports?|отч[её]т\w*)\b", subject)
+        )
+    ):
+        return None
+    value = checks.partition(";")[0]
+    if _SUITE_VALUE.fullmatch(value):
+        return start, start + len(value)
+    return None
 
 
 def registry_reading(text: str, keys: set[str], terms: set[str]):

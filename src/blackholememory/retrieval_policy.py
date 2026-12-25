@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .retrieval_admission import clause_allowance, under_pressure
+from .retrieval_conditions import mismatched_condition
 from .retrieval_scope import resolve_history_scope
-from .retrieval_inflection import display_name_query
+from .retrieval_inflection import display_name_query, inflected_pair_query
 from .retrieval_clause_retry import (
     bounded_additions,
     extend_batch,
@@ -243,7 +244,7 @@ _CALENDAR_YEAR = re.compile(
 _NARRATIVE_YEAR = re.compile(
     r"\b(?:in (?:the )?(?:spring|summer|autumn|fall|winter) of "
     r"(?=[1-9]\d{3}(?:$|[?!,;]|\.(?!\w)| ))|"
-    r"the (?=[1-9]\d{3} (?!build|release|version|issue|ticket|model|update)[a-z])|"
+    r"(?:the |[a-z]+['’]s? )(?=[1-9]\d{3} (?!build|release|version|issue|ticket|model|update)[a-z])|"
     r"(?<![\w.-])(?=[1-9]\d{3} год[ау]?\b))([1-9]\d{3})\b"
 )
 # Require a subject and an object for English predicates that also occur
@@ -510,11 +511,28 @@ def plan_scope(request: Any):
 def evaluate(request: Any, memories: list[dict], *, inferred_history: bool = False) -> dict:
     result = _evaluate(request, memories, inferred_history=inferred_history)
     if (
-        result.get("reason") == "missing_named_subjects"
+        result.get("reason") in {"missing_named_subjects", "low_query_coverage"}
+        and result.get("status") == "none"
+        and not any(
+            (result.get("signals") or {}).get(flag)
+            for flag in ("possible_conflict", "open_temporal_conflict")
+        )
+        and (
+            result["reason"] == "missing_named_subjects"
+            or (
+                not explicit_scope(request)
+                and (result.get("signals") or {}).get("time_intent") in (None, "current")
+            )
+        )
         and not getattr(request, "projects", None)
         and hasattr(request, "model_copy")
     ):
-        phrasing = display_name_query(request.query, memories[:5])
+        resolver = (
+            display_name_query
+            if result["reason"] == "missing_named_subjects"
+            else inflected_pair_query
+        )
+        phrasing = resolver(request.query, memories[:5])
         if phrasing != request.query:
             alternative = _evaluate(request.model_copy(update={"query": phrasing}), memories)
             if alternative["status"] in ("weak", "confident"):
@@ -532,6 +550,18 @@ def evaluate(request: Any, memories: list[dict], *, inferred_history: bool = Fal
         from .retrieval_report_evidence import recover_report
 
         result = recover_report(request, memories, result)
+    signals = result.get("signals") or {}
+    if (
+        result.get("status") in ("weak", "confident")
+        and not signals.get("possible_conflict")
+        and not signals.get("open_temporal_conflict")
+        and (dimension := mismatched_condition(request.query, memories))
+    ):
+        return {
+            "status": "none",
+            "reason": "condition_mismatch",
+            "signals": {**signals, "mismatched_condition": dimension},
+        }
     return evidence_window(result, memories)
 
 

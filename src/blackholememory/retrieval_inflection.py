@@ -14,10 +14,14 @@ from .retrieval_supporting import _valid_grade
 _NAME = re.compile(
     r'(?:«([А-ЯЁ][а-яё]{3,31})»|“([А-ЯЁ][а-яё]{3,31})”|"([А-ЯЁ][а-яё]{3,31})")'
 )
+_TWO_WORDS = r"([А-ЯЁ][а-яё]{2,31} [а-яё]{3,31})"
+_PAIR = re.compile(rf'«{_TWO_WORDS}»|“{_TWO_WORDS}”|"{_TWO_WORDS}"')
 _CAPITAL = re.compile(r"(?<![\w.-])[А-ЯЁ][а-яё]{3,31}(?![\w-]|\.\w)")
 _EXACT = re.compile(
-    r"(?i)\b(?:дословно|буквально|идентификатор\w*|точн\w+ написани\w*|"
-    r"имя файла|название поля|строк[ау] кода|literal|verbatim|identifier)\b"
+    r"(?i)\b(?:дословн\w*|буквальн\w*|идентификатор\w*|"
+    r"точн\w+ (?:написани\w*|названи\w*|строк\w*|совпадени\w*)|"
+    r"имя файла|название поля|строк[ау] кода|literal|verbatim|identifier|"
+    r"exact (?:match|spelling|string|name))\b"
 )
 _GOVERNOR = re.compile(
     r"(?i)\b(?:у|из|от|для|до|после|без|в|во|к|на|по|при|о|об|с|со|над|под|между|"
@@ -112,13 +116,56 @@ def _case_pair(left: str, right: str) -> bool:
     return False
 
 
+_CARDINAL = re.compile(
+    r"(?:пят|шест|сем|восем|девят|десят|двадцат|тридцат|"
+    r"(?:один|две|три|четыр|пят|шест|сем|восем|девят)надцат)ь"
+)
+
+
+def _inflected_pair(base: list[str], oblique: list[str]) -> bool:
+    """Require independent agreement before allowing a change inside a stem."""
+    modifier, noun = base
+    other, word = oblique
+    if _CARDINAL.fullmatch(modifier):
+        # A cardinal takes the genitive plural in the nominative. Only
+        # restore a zero ending alongside the same inflected numeral.
+        stem = modifier[:-1] if modifier != "восемь" else "восьм"
+        if not re.fullmatch(r"[а-яё]{2,}[бвгджзклмнпрстфхцчшщ]", noun):
+            return False
+        return (
+            other == stem + "и" and word in {noun + s for s in ("ах", "ях", "ам", "ям")}
+        ) or (other == stem + "ью" and word in {noun + "ами", noun + "ями"})
+    # A fleeting vowel in -ец/-ок is ambiguous on its own. The adjective
+    # must independently change to the same case as the masculine noun.
+    if not (
+        re.fullmatch(r"[а-яё]{3,}(?:ый|ий|ой)", modifier)
+        and re.fullmatch(r"[а-яё]{2,}[бвгджзклмнпрстфхцчшщ](?:ец|ок)", noun)
+    ):
+        return False
+    if modifier[-3] in "гкх":
+        endings = ("ого", "ому", "им", "ом")
+    elif modifier.endswith("ий"):
+        endings = ("его", "ему", "им", "ем")
+    else:
+        endings = ("ого", "ому", "ым", "ом")
+    stem = noun[:-2] + noun[-1]
+    return any(
+        other == modifier[:-2] + ending and word == stem + suffix
+        for ending, suffix in zip(endings, ("а", "у", "ом", "е"))
+    )
+
+
 def same_display_phrase(query: str, requested: str, candidate: str) -> bool:
     """Case agreement is available only for natural-language quoted names."""
     if _EXACT.search(query) or "`" in query:
         return False
     left, right = requested.casefold().split(), candidate.casefold().split()
-    return len(left) == len(right) and all(
-        _case_pair(a, b) for a, b in zip(left, right)
+    if len(left) != len(right):
+        return False
+    if all(_case_pair(a, b) for a, b in zip(left, right)):
+        return True
+    return len(left) == 2 and (
+        _inflected_pair(left, right) or _inflected_pair(right, left)
     )
 
 
@@ -140,9 +187,65 @@ def _title_support(part: str, body: str) -> bool:
     return False
 
 
+def _active_source(row: dict, now: datetime) -> bool:
+    return (
+        _valid_grade(row)
+        and all(
+            layer.get("lifecycle") in (None, "active") and not layer.get("archived_at")
+            for layer in (row, row.get("metadata") or {})
+        )
+        and record_time(row, now=now) not in ("future", "expired", "conflict")
+    )
+
+
+def inflected_pair_query(query: str, rows: list[dict]) -> str:
+    """Retry lexical coverage using one observed form in the leading assertion."""
+    if not rows or len(query) > 512 or not (asked := _PAIR.search(query)):
+        return query
+    if _EXACT.search(query) or re.search(r'["«»“”`]', _PAIR.sub("", query, count=1)):
+        return query
+    lead = rows[0]
+    project = _project(lead)
+    if (
+        not project
+        or (lead.get("metadata") or {}).get("project", project) != project
+        or not _active_source(lead, datetime.now(timezone.utc))
+    ):
+        return query
+    body = _passage(lead)[:6000]
+    source = _PAIR.search(body)
+    if not source or re.search(r'["«»“”`]', _PAIR.sub("", body, count=1)):
+        return query
+    left = asked[asked.lastindex].casefold().split()
+    right = source[source.lastindex].casefold().split()
+    if not (_inflected_pair(left, right) or _inflected_pair(right, left)):
+        return query
+    # Neither the label itself nor a different clause can supply the topic.
+    parts = split_parts(query) or [query]
+    topic = next(
+        (part.replace(asked[0], " ") for part in parts if asked[0] in part), ""
+    )
+    sentences = list(_sentences(body))
+    for index, (start, end) in enumerate(sentences):
+        if not (start <= source.start() and source.end() <= end):
+            continue
+        if index + 1 < len(sentences) and "\n" not in body[end : sentences[index + 1][0]]:
+            end = sentences[index + 1][1]
+        if _title_support(topic, _PAIR.sub(" ", body[start:end])):
+            start, end = asked.span(asked.lastindex)
+            return query[:start] + source[source.lastindex] + query[end:]
+    return query
+
+
 def display_name_query(query: str, rows: list[dict]) -> str:
     """Resolve unambiguous quoted names for matching only, never for output."""
-    if not rows or len(query) > 512 or not _NAME.search(query) or _EXACT.search(query):
+    if (
+        not rows
+        or len(query) > 512
+        or not _NAME.search(query)
+        or _EXACT.search(query)
+        or "`" in query
+    ):
         return query
     requested = {m[m.lastindex] for m in _NAME.finditer(query)}
     if len(requested) > 6:
@@ -153,14 +256,9 @@ def display_name_query(query: str, rows: list[dict]) -> str:
     title_forms = {name: set() for name in requested}
     parts = split_parts(query) or [query]
     for row in rows[:80]:
-        if _project(row) != _project(rows[0]) or not _valid_grade(row):
+        if _project(row) != _project(rows[0]) or not _active_source(row, now):
             continue
         meta = row.get("metadata") or {}
-        if any(
-            layer.get("lifecycle") not in (None, "active") or layer.get("archived_at")
-            for layer in (row, meta)
-        ) or record_time(row, now=now) in ("future", "expired", "conflict"):
-            continue
         body = _passage(row)[:6000]
         title = str(row.get("title") or meta.get("raw_title") or "")[:400]
         # A common noun in free text alone cannot identify a named object.
