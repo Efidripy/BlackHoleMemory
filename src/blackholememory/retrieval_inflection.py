@@ -57,6 +57,71 @@ def _forms(name: str) -> set[str]:
     return set()
 
 
+_CASE_GROUPS = tuple(
+    group.split()
+    for group in (
+        "ый ого ому ым ом",
+        "ой ого ому ым ом",
+        "ий его ему им ем",
+        "ий ого ому им ом",
+        "ая ой ую ою",
+        "яя ей юю ею",
+        "ое ого ому ым ом",
+        "ее его ему им ем",
+        "ые ых ым ыми",
+        "ие их им ими",
+        "ия ии ию ией",
+        "ие ия ию ием ии",
+        "ья ьи ью ьей",
+        "ье ья ью ьем",
+        "а ы е у ой ою",
+        "а и е у ой ою",
+        "я и е ю ей ею",
+        "о а у ом е",
+        "е я ю ем и",
+        "ь я ю ем е",
+        "ь и ью",
+        "й я ю ем е",
+        "ы ов ам ами ах",
+        "а ов ам ами ах",
+        "и ей ям ями ях",
+        "и ов ам ами ах",
+    )
+)
+
+
+def _case_pair(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if not all(re.fullmatch(r"[а-яё]{3,48}", word) for word in (left, right)):
+        return False
+    if left in _forms(right) or right in _forms(left):
+        return True
+    # Both occurrences can be oblique. Require a shared spelling up to
+    # two endings from one declension, never just a common prefix.
+    for endings in _CASE_GROUPS:
+        for ending in endings:
+            if left.endswith(ending):
+                root = left.removesuffix(ending)
+                if (
+                    len(root) >= 3
+                    and right.startswith(root)
+                    and right[len(root) :] in endings
+                ):
+                    return True
+    return False
+
+
+def same_display_phrase(query: str, requested: str, candidate: str) -> bool:
+    """Case agreement is available only for natural-language quoted names."""
+    if _EXACT.search(query) or "`" in query:
+        return False
+    left, right = requested.casefold().split(), candidate.casefold().split()
+    return len(left) == len(right) and all(
+        _case_pair(a, b) for a, b in zip(left, right)
+    )
+
+
 def _title_support(part: str, body: str) -> bool:
     """A title identifies a subject. A separate fact must supply the topic."""
     wanted = clause_terms(_NAME.sub(" ", part)) - _GENERIC

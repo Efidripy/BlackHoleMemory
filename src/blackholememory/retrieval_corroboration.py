@@ -138,9 +138,15 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
         from .retrieval_supporting import _APPENDIX
 
         pattern = r"(?<![\w-])" + r"[ \t]+".join(map(re.escape, phrase.split())) + r"(?![\w-])"
+        bodies = [_APPENDIX.split(_text(hit), maxsplit=1)[0] for hit in memories]
+        if any(re.search(pattern, body, re.I) for body in bodies):
+            continue
+        from .retrieval_inflection import same_display_phrase
+
         if not any(
-            re.search(pattern, _APPENDIX.split(_text(hit), maxsplit=1)[0], re.I)
-            for hit in memories
+            same_display_phrase(query, phrase, name)
+            for body in bodies
+            for name in _PHRASE.findall(body)
         ):
             return True
     # A UUID beginning with a digit can otherwise be parsed as a shorter
