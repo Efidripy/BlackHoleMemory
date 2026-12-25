@@ -653,7 +653,49 @@ def verified_refusal(query, result, memories):
     return True
 
 
-def evidence_window(result: dict, memories: list[dict]) -> dict:
+def _additional_context(query, memories):
+    """Only spend a larger window on evidence tied to a requested clause."""
+    from .retrieval_recall import clause_overlap, clause_terms
+    from .retrieval_references import lookup_keys
+
+    if not query:
+        # Older callers may only have a precomputed assessment.
+        return True
+    if len(memories) <= 5:
+        return False
+    now = datetime.now(timezone.utc)
+    keys = set(lookup_keys(query, query=True))
+    lead = _project(memories[0])
+    clauses = split_parts(query)
+    pool = None
+    for row in memories[5:7]:
+        if not lead or _project(row) != lead or record_time(row, now=now) in (
+            "future", "expired", "conflict"
+        ):
+            continue
+        if any(layer.get("lifecycle") not in (None, "active") or layer.get("archived_at")
+               for layer in (row, row.get("metadata") or {})):
+            continue
+        text = _passage(row)[:3000]
+        if not text:
+            continue
+        if keys.intersection(lookup_keys(text)):
+            return True
+        if pool is None:
+            pool = set().union(*(clause_terms(_passage(h)[:3000]) for h in memories[:5]))
+        extra = clause_terms(text)
+        for clause in clauses:
+            if lookup_keys(clause, query=True):
+                # With a named task, novel vocabulary from another ticket
+                # cannot extend this clause's evidence window.
+                continue
+            terms = clause_terms(clause)
+            if len(clause_overlap(terms, extra) - clause_overlap(terms, pool)) >= 2:
+                return True
+    return False
+
+
+def evidence_window(result: dict, memories: list[dict], *, query: str = "") -> dict:
     """Describe the smallest useful reader prefix. Never alter the API page."""
     signals = result.get("signals") or {}
     parts = signals.get("parts")
@@ -669,15 +711,15 @@ def evidence_window(result: dict, memories: list[dict]) -> dict:
     located = parts.get("candidate_positions", positions)
     required = max((p for p in located if p), default=0)
     if not all(positions):
-        # With no verified clause and no model ranking, two topic matches
-        # in the head can easily be duplicates. Let the reader inspect the
-        # entire bounded page without treating any extra row as proof.
+        # Additional topical material can distract from the evidence.
+        # Never treat extra rows as verification of missing clauses.
         ungraded_pair = len(positions) == 2 and not any(positions) and all(
             row.get("llm_rerank_score") is None
             and (row.get("metadata") or {}).get("llm_rerank_score") is None
             for row in memories[:available]
         )
-        required = max(required, 7 if ungraded_pair or len(positions) != 2 else 5)
+        expand = ungraded_pair and _additional_context(query, memories)
+        required = max(required, 7 if expand or len(positions) != 2 else 5)
     if conflict:
         # A single marked record does not locate the opposing account.
         # In that case read the whole bounded prefix, even for a simple query.

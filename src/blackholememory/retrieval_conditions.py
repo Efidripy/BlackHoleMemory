@@ -53,12 +53,14 @@ _AXES = (
         r"autumn|fall|осенн\w*|осенью",
     ),
     (
-        r"daytime|midday|noon|дневн\w*|днем|полуденн\w*",
+        r"daytime|day(?= (?:bus|train|tram|ferry|tour|route|service)\b)|midday|noon|дневн\w*|днем|полуденн\w*",
         r"night(?:time|ly)?|ночн\w*|ночью",
         r"morning|утренн\w*|утром",
         r"evening|вечерн\w*|вечером",
     ),
     (r"upper|верхн\w*", r"lower|нижн\w*"),
+    (r"youth|junior|children['’]?s?|детск\w*|юношеск\w*", r"adult[s]?|взросл\w*"),
+    (r"public|публичн\w*", r"private|приватн\w*|частн\w*", r"shared|общедоступн\w*"),
     (
         r"north(?:ern)?|северн\w*",
         r"south(?:ern)?|южн\w*",
@@ -383,9 +385,39 @@ def mismatched_condition(
     return reason
 
 
+def _fact_question(query, hits):
+    """Short prose often has high topic overlap even for a missing attribute."""
+    if not hits or not 12 <= len(query) <= 512 or "?" not in query:
+        return False
+    body = _body(hits[0])
+    return bool(
+        body
+        and len(body) <= 600
+        and len(_TOKEN.findall(query)) >= 4
+        and not _TECH.search(body)
+        and not _flag(hits[0], "open_temporal_conflict")
+        and not _flag(hits[0], "possible_conflict")
+    )
+
+
+def evidence_prompt(base, query, hits):
+    if not _fact_question(query, hits):
+        return base
+    return (
+        "Проверь, можно ли строго вывести ответ из текста. Для каждой части вопроса "
+        "проверь одновременно объект, запрошенное свойство и все ограничения. "
+        "В direct_answers допустимы только записи, доказывающие ответ на эту часть. "
+        "Если пришлось бы изменить одно слово в вопросе, чтобы факт подошёл, "
+        "оставь запись в useful_context. Отсутствие сведений не доказывает отрицание. "
+        "Не переноси свойства между вариантами объекта, периодами или группами. "
+        "Сохраняй прямые перефразировки, разные падежи и доказанные части составного ответа. "
+        "При отсутствии ответа у всех кандидатов верни пустой direct_answers. " + base
+    )
+
+
 def consensus_skip(query, hits):
     """Revisit competing readings. An unsupported condition needs no model vote."""
     reason = mismatched_condition(query, hits, review=True)
-    if reason == "competing_evidence":
+    if reason == "competing_evidence" or (not reason and _fact_question(query, hits)):
         return None
     return "condition_mismatch" if reason else "confident_head"

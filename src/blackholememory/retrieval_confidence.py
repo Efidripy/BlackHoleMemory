@@ -140,6 +140,10 @@ def assess_answerability(
         return {"status": "none", "reason": "missing_named_subjects", "signals": signals}
     if (memories[0].get("metadata") or {}).get("reviewed_relevance") and not (possible or evidence.conflicted):
         return {"status": "weak", "reason": "reviewed_relevance", "signals": signals}
+    # Preserve exact keyword lookups while respecting context-only votes for questions.
+    if ((memories[0].get("metadata") or {}).get("no_direct_answer") and not (possible or evidence.conflicted)
+            and ("?" in query or (lexical_overlap < configured.confident_overlap and top_score < configured.confident_score))):
+        return {"status": "none", "reason": "context_only", "signals": signals}
     if evidence.identifiers_match and evidence.top_overlap >= configured.confident_overlap:
         strong = top_score >= configured.confident_score
         exact = configured.confident_score <= AnswerabilityThresholds.confident_score and exact_consensus(
@@ -156,9 +160,6 @@ def assess_answerability(
         return {"status": "weak", "reason": "rerank_graded_match", "signals": signals}
     if rescue_score is not None:
         return {"status": "weak", "reason": "semantic_ranked_match", "signals": signals}
-    if ((memories[0].get("metadata") or {}).get("no_direct_answer")
-            and lexical_overlap < configured.confident_overlap and top_score < configured.confident_score):
-        return {"status": "none", "reason": "context_only", "signals": signals}
     if lexical_overlap <= configured.none_overlap and top_score < configured.none_score_ceiling:
         if corroborated(query, memories[0], scores, semantic_rank=semantic_rank, lexical_rank=lexical_rank,
                         grade=top_rerank, signals=signals):

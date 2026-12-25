@@ -197,3 +197,78 @@ def test_closed_office_can_supply_a_separate_before_opening_answer():
         )
         == "boundary"
     )
+
+
+def test_context_only_vote_is_not_replaced_by_similarity():
+    from blackholememory.retrieval_confidence import assess_answerability
+
+    row = hit("The office prints guest passes during weekdays.", no_direct_answer=True)
+    row["metadata"].update(llm_rerank_score=4.6, raw_qdrant_score=0.97)
+    query = "How much does the office charge to print guest passes during weekdays?"
+    verdict = assess_answerability(query, [row])
+    assert (verdict["status"], verdict["reason"]) == ("none", "context_only")
+    assert evaluate(Request(query=query, project="demo"), [row])["status"] == "none"
+    row["metadata"]["open_temporal_conflict"] = True
+    assert assess_answerability(query, [row])["reason"] != "context_only"
+
+
+def test_short_factual_question_requires_review_even_with_joint_leader():
+    from blackholememory.retrieval_conditions import evidence_prompt
+
+    q = "Where do guests collect passes for the orchard?"
+    rows = [hit("Admission to the orchard is by guest pass.")]
+    assert consensus_skip(q, rows) is None
+    assert consensus_skip("orchard passes", rows) == "confident_head"
+    assert evidence_prompt("base", q, rows) != "base"
+    assert evidence_prompt("base", "orchard passes", rows) == "base"
+    report = [hit("done: Verified issue AF-302.\nchecks: 11 tests passed.")]
+    assert consensus_skip(q, report) == "confident_head"
+    assert evidence_prompt("base", q, report) == "base"
+
+
+def test_ungraded_pair_uses_extra_rows_only_for_requested_material():
+    from blackholememory.retrieval_parts import evidence_window
+
+    q = "When did AC-321 start? What changed in AC-409?"
+    rows = [{"content": "Generic release note.", "project": "demo"} for _ in range(7)]
+    base = {"status": "weak", "signals": {"parts": {"positions": [None, None]}}}
+
+    def size():
+        return evidence_window(base, rows, query=q)["signals"]["evidence_window"][
+            "size"
+        ]
+
+    assert size() == 5
+    rows[5]["content"] = "AC-409 changed the default location."
+    assert size() == 7
+    rows[5]["project"] = "foreign"
+    assert size() == 5
+    rows[5].update(project="demo", lifecycle="archived")
+    assert size() == 5
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which machine stopped at the workshop in 2019 and what did they use instead?",
+        "Who led the 2005 expedition to the ice shelf?",
+        "Как звали ведущего бала в 2018-м?",
+        "Что случилось с мостом летом 2006-го и кто его восстановил?",
+    ],
+)
+def test_intransitive_and_irregular_dated_predicates(query):
+    assert plan_scope(Request(query=query, project="demo"))[2]
+
+
+def test_distinct_eligibility_categories():
+    q = "Who won the junior league final?"
+    assert (
+        mismatched_condition(q, [hit("The adult league final went to Arlo.")])
+        == "condition"
+    )
+    assert (
+        mismatched_condition(
+            q, [hit("Both junior and adult league finals were won by Arlo.")]
+        )
+        is None
+    )

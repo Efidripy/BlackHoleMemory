@@ -19,7 +19,7 @@ from .rerank_parsing import _parse_listwise, _parse_listwise3, listwise_grades
 from .rerank_passages import focused_passage
 from . import rerank_review
 from .retrieval_evidence import _tokens
-from .retrieval_conditions import consensus_skip
+from .retrieval_conditions import consensus_skip, evidence_prompt
 from .retrieval_references import references
 from .rerank_cache import Grades, ScoreCache, score_key
 from .retrieval_budget import model_timeout_seconds, record_rerank_outcome
@@ -410,7 +410,7 @@ async def _request_listwise3(
         {
             "model": model,
             "messages": [
-                {"role": "system", "content": _LISTWISE3_SYSTEM_PROMPT},
+                {"role": "system", "content": evidence_prompt(_LISTWISE3_SYSTEM_PROMPT, query, selected)},
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0,
@@ -545,7 +545,7 @@ async def rerank_hits(query: str, hits: Sequence[dict[str, Any]]) -> list[dict[s
     options = local_chat_kwargs()
     prompt = {
         "listwise": _LISTWISE_SYSTEM_PROMPT,
-        "listwise3": _LISTWISE3_SYSTEM_PROMPT,
+        "listwise3": evidence_prompt(_LISTWISE3_SYSTEM_PROMPT, query, selected),
     }.get(mode, _SYSTEM_PROMPT)
 
     def key_for(candidates: Sequence[Mapping[str, Any]]) -> bytes:

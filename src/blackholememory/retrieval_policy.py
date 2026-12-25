@@ -562,7 +562,7 @@ def evaluate(request: Any, memories: list[dict], *, inferred_history: bool = Fal
             "reason": "condition_mismatch",
             "signals": {**signals, "mismatched_condition": dimension},
         }
-    return evidence_window(result, memories)
+    return evidence_window(result, memories, query=request.query)
 
 
 def _context_check(request, rows, signals, *, inferred_history=False):

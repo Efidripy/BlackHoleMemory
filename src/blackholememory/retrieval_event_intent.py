@@ -102,15 +102,25 @@ _OPENING = re.compile(
 # ("which painted doors") and most reduced relatives ("doors painted red").
 _SUBJECT_PAST = re.compile(
     r"^(?:who |what |(?:which|what|how many) (?:(?!(?:who|that|which)\b)[a-z]+ ){1,5})"
-    r"(?:[a-z]+ly )?(?:[a-z]{3,}ed|made|held|found|brought|took|kept|paid|became) "
-    r"(?:(?:in |out )?(?:for |of ))?(?:the|an?|this|that|its|their|our|it|them)\b"
+    r"(?:[a-z]+ly )?(?:[a-z]{3,}ed|made|held|found|brought|took|kept|paid|became|"
+    r"led|drew|won|gave|saw|sold|wrote|built|lost|broke|left|ran|sang|sent|chose) "
+    r"(?:(?:(?:in |out )?(?:for |of ))?(?:the|an?|this|that|its|their|our|it|them)|"
+    r"over)\b"
+)
+# Without a following object, a past participle can modify the subject
+# ("files uploaded in ..."). Require an intransitive event in that form.
+_INTRANSITIVE = re.compile(
+    r"^(?:which|what) (?:[a-z]+ ){1,4}"
+    r"(?:failed|stopped|broke|halted|landed|arrived|departed|vanished|fell) "
+    r"(?:at|on|during|in)\b"
 )
 # The Russian past marker follows the stem vowel and takes gender, number
 # and reflexive endings. Do not treat a noun in a prepositional phrase or
 # an interrogative noun group as the predicate.
 _RUSSIAN_PAST = re.compile(
     r"\b(?:[а-я]{3,}(?:ал|ил|ял|нул)(?:ся|[аои](?:сь)?)?|наш(?:ел|л[аои])|"
-    r"(?:от|при|у|вы|пере|про|до)?вез(?:ли|ла|ло)|начал(?:ся|ась|ось|ись))\b"
+    r"(?:от|при|у|вы|пере|про|до)?вез(?:ли|ла|ло)|начал(?:ся|ась|ось|ись)|"
+    r"звали|случил(?:ся|ась|ось|ись)|произош(?:ел|ла|ло|ли))\b"
 )
 _NOUN_CONTEXT = re.compile(
     r"\b(?:где|как|что|за|в|на|от|из|для|у|с|по|о|без|до|про|через|како[йе]|какие|какая|какую|"
@@ -130,7 +140,7 @@ def dated_predicate(clause: str) -> bool:
     wording = " ".join(re.sub(r'«[^»]+»|"[^"]+"', " subject ", clause).split())
     if _NON_PREDICATE.search(wording):
         return False
-    if _SUBJECT_PAST.match(wording) or re.match(
+    if _SUBJECT_PAST.match(wording) or _INTRANSITIVE.match(wording) or re.match(
         r"^(?:what|when|who|why|where|how|which) did \w", wording
     ):
         return True
@@ -141,7 +151,9 @@ def dated_predicate(clause: str) -> bool:
     ):
         return False
     return any(
-        not _NOUN_CONTEXT.search(wording[:match.start()])
+        (not _NOUN_CONTEXT.search(wording[:match.start()])
+         or (wording.startswith("как ") and match[0] == "звали")
+         or (wording.startswith("что ") and match[0] in {"случилось", "произошло"}))
         for match in _RUSSIAN_PAST.finditer(wording)
     )
 
