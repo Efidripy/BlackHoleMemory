@@ -68,3 +68,30 @@ def test_question_words_do_not_erase_proper_names():
     assert missing_subjects(
         "Where are Atlas logs; Whose backup jobs run in Solstice?", rows
     )
+
+
+def test_title_can_identify_a_subject_only_for_a_matching_assertion():
+    q = "Каков срок хранения журналов у «Кварца»?"
+    title = "Кварц · правила хранения"
+    fact = source("Срок хранения журналов — 14 суток.", raw_title=title)
+    assert display_name_query(q, [fact]) == q.replace("Кварца", "Кварц")
+    for other in (
+        "Схема маршрутизации согласована.",
+        "Next: хранение журналов 14 суток.",
+        "Срок хранения журналов?",
+        "Справка.\nQuestions: Каков срок хранения журналов?",
+    ):
+        assert display_name_query(q, [source(other, raw_title=title)]) == q
+    assert display_name_query(q, [dict(fact, title="Проверка Пульса")]) == q
+    assert (
+        display_name_query(
+            q, [source(fact["content"], raw_title=title, no_direct_answer=True)]
+        )
+        == q
+    )
+
+
+def test_title_cannot_borrow_the_topic_from_another_question():
+    q = "Где настроить маршрутизатор у «Кварца»? Каков срок хранения журналов у «Гранита»?"
+    row = source("Срок хранения журналов — 14 суток.", raw_title="Кварц")
+    assert display_name_query(q, [row]) == q

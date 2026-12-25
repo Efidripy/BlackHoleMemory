@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from .retrieval_parts import _passage, _project
+from .retrieval_language import _GENERIC, has_answer_focus
+from .retrieval_parts import _passage, _project, _sentences, split_parts
+from .retrieval_recall import clause_overlap, clause_terms
 from .retrieval_record_time import record_time
 from .retrieval_supporting import _valid_grade
 
@@ -55,6 +57,24 @@ def _forms(name: str) -> set[str]:
     return set()
 
 
+def _title_support(part: str, body: str) -> bool:
+    """A title identifies a subject. A separate fact must supply the topic."""
+    wanted = clause_terms(_NAME.sub(" ", part)) - _GENERIC
+    if not wanted:
+        return False
+    for start, end in _sentences(body):
+        fact = body[start:end]
+        if not has_answer_focus(part, fact):
+            continue
+        terms = clause_terms(fact)
+        shared = clause_overlap(wanted, terms)
+        if any(len(word) >= 4 and word.isalpha() for word in shared) and (
+            terms - wanted or re.search(r"\d", fact)
+        ):
+            return True
+    return False
+
+
 def display_name_query(query: str, rows: list[dict]) -> str:
     """Resolve unambiguous quoted names for matching only, never for output."""
     if not rows or len(query) > 512 or not _NAME.search(query) or _EXACT.search(query):
@@ -64,6 +84,8 @@ def display_name_query(query: str, rows: list[dict]) -> str:
         return query
     now = datetime.now(timezone.utc)
     alternatives = {name: set() for name in requested}
+    title_forms = {name: set() for name in requested}
+    parts = split_parts(query) or [query]
     for row in rows[:80]:
         if _project(row) != _project(rows[0]) or not _valid_grade(row):
             continue
@@ -75,10 +97,20 @@ def display_name_query(query: str, rows: list[dict]) -> str:
             continue
         body = _passage(row)[:6000]
         title = str(row.get("title") or meta.get("raw_title") or "")[:400]
-        # A plain common noun alone is not a named object. Require quotation
-        # marks in a fact or the same capitalized name in title and body.
+        # A common noun in free text alone cannot identify a named object.
         names = {m[m.lastindex] for m in _NAME.finditer(body)}
-        names.update(set(_CAPITAL.findall(title)) & set(_CAPITAL.findall(body)))
+        labels = set(_CAPITAL.findall(title))
+        names.update(labels & set(_CAPITAL.findall(body)))
+        if body and "\n" not in title and "?" not in title:
+            for label in labels:
+                for name in requested & _forms(label):
+                    if any(
+                        any(m[m.lastindex] == name for m in _NAME.finditer(part))
+                        and _title_support(part, body)
+                        for part in parts
+                    ):
+                        title_forms[name].add(label)
+                        alternatives[name].add(label)
         for candidate in names:
             for name in requested:
                 if candidate == name or name in _forms(candidate):
@@ -87,7 +119,13 @@ def display_name_query(query: str, rows: list[dict]) -> str:
     for match in _NAME.finditer(query):
         name = match[match.lastindex]
         forms = alternatives[name]
-        if len(forms) != 1 or not _GOVERNOR.search(query[: match.start()]):
+        if len(forms) != 1 or not (
+            _GOVERNOR.search(query[: match.start()])
+            or (
+                title_forms[name]
+                and re.search(r"(?i)\b[а-яё]{4,}\s+$", query[: match.start()])
+            )
+        ):
             resolved[name] = name
         else:
             resolved.setdefault(name, next(iter(forms)))
