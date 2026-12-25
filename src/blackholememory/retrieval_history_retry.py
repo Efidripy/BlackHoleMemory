@@ -83,6 +83,17 @@ def retry_intent(request) -> bool:
         return False
     raw = request.query.casefold().replace("ё", "е")
     text = " ".join(raw.split())
+    # A retrospective modal with a work reference describes an earlier
+    # requirement. "What could I do?" remains an operational request.
+    if (
+        not _BOUNDARY.search(raw.strip().rstrip("?;"))
+        and re.search(r"\b(?:could|might)\b[^?;.!]{0,60}\bhave (?:needed|required|done)\b", text)
+        and re.search(r"\b(?:after|during|before)\b", text)
+        and lookup_keys(text, query=True)
+        and not any(p.search(text) for p in (_PRESENT, _FUTURE_REQUEST, _OPERATE, _ACTIVE))
+        and not any(day > datetime.now(timezone.utc).date() for day in getattr(parse_time(text), "dates", ()))
+    ):
+        return True
     if not _EVENT.search(text) or any(
         p.search(text)
         for p in (_PRESENT, _FUTURE_REQUEST, _OPERATE, _ACTIVE, _NON_PAST, _INSTRUCTION)
@@ -112,6 +123,10 @@ def _safe_page(records, project, now):
     return all(
         row.get("project") == project
         and (row.get("metadata") or {}).get("project", project) == project
+        and all(
+            layer.get("lifecycle") in (None, "active", "validated") and not layer.get("archived_at")
+            for layer in (row, row.get("metadata") or {})
+        )
         and record_time(row, now=now) not in ("future", "expired", "conflict")
         for row in records
     )
@@ -195,8 +210,12 @@ def _improved(query, baseline, after, first, second):
 
 async def search_with_history(deps, request, project, kwargs, started):
     primary = await deps.federated_search(request.query, project, **kwargs)
-    if not project or project == "*" or not retry_intent(request) or _failed(primary):
+    if not project or project == "*" or _failed(primary):
         return primary, None
+    if not retry_intent(request):
+        from .retrieval_mixed_history import mixed_history
+
+        return await mixed_history(deps, request, project, kwargs, started, primary)
     hits, _ = primary
     before = [deps.serialize_vector_hit(row) for row in hits]
     now = datetime.now(timezone.utc)

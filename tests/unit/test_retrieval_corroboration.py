@@ -7,6 +7,7 @@ from blackholememory.memory_search_compact import apply_abstain, compact_search_
 from blackholememory.retrieval_authority import current_metadata, search_window
 from blackholememory.retrieval_confidence import assess_answerability
 from blackholememory.retrieval_corroboration import (
+    missing_subjects,
     preserve_consensus,
     protect_joint_leader,
 )
@@ -86,6 +87,78 @@ def test_a_grade_cannot_replace_both_missing_named_subjects():
     )
     assert response["answerability"]["reason"] == "missing_named_subjects"
     assert not response["memories"]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Как в Python проверить sys.executable и os.environ?",
+        "How does Python use sys.executable and os.environ on Linux?",
+    ],
+)
+def test_independent_stdlib_names_in_one_assertion_identify_the_language(query):
+    row = hit("Linux: inspect sys.executable and os.environ before starting.")
+    assert not missing_subjects(query, [row])
+    assert check(query, [row])["memories"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Linux sys.executable",
+        "Linux sys.executable and os.environ_backup",
+        "Linux sys.executable and other.os.environ",
+        "Linux SYS.EXECUTABLE and os.environ",
+        "Linux sys.executable\nos.environ",
+        "Linux sys.executable. Another platform uses os.environ.",
+        "Linux\nQuestions: sys.executable and os.environ?",
+        "Linux\nSynonyms: sys.executable and os.environ",
+        "Other platform: sys.executable and os.environ",
+    ],
+)
+def test_language_inference_cannot_replace_unverified_names(body):
+    query = "How does Python use sys.executable and os.environ on Linux?"
+    rows = [hit(body, 0.99, llm_rerank_score=10), hit("os.environ")]
+    assert missing_subjects(query, rows)
+
+
+def test_language_inference_requires_two_modules_and_preserves_quotes():
+    rows = [hit("sys.version_info and sys.executable with os.environ")]
+    assert missing_subjects(
+        "Как в Python получить sys.version_info и sys.executable?", rows
+    )
+    assert missing_subjects(
+        "Как в «Python» получить os.environ и sys.executable?", rows
+    )
+
+
+def test_phase_task_id_in_a_generated_session_title_is_a_complete_reference():
+    body = "demo hybrid session record:\r\ntitle: F42-ABC-17-install-test-suite\r\ndone: verified"
+    rows = [hit(body), hit("F42.2: approved")]
+    assert not missing_subjects("Что проверили в F42-ABC-17 и F42.2?", rows)
+    for wrong in (
+        "F42-ABC-1",
+        "F42-ABC-170",
+        "F41-ABC-17",
+        "F42-ABD-17",
+        "«F42-ABC-17»",
+    ):
+        assert missing_subjects(f"Что проверили в {wrong} и F42.2?", rows)
+    assert missing_subjects("Что проверили в F42-ABC-17 и F42.3?", rows)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "title: F42-ABC-17-install-test\ndone: verified",
+        "demo hybrid session record:\ndone: F42-ABC-17-install-test",
+        "demo hybrid session record:\ntitle: F42-ABC-17-beta\ndone: verified",
+        "demo hybrid session record:\ntitle: F42-ABC-17-beta-v2\ndone: verified",
+        "demo hybrid session record:\ntitle: F42-ABC-17-install-test\nQuestions: done?",
+    ],
+)
+def test_free_text_or_release_suffix_does_not_prove_the_task_number(text):
+    assert missing_subjects("What changed in F42-ABC-17?", [hit(text)])
 
 
 def test_roadmap_name_is_not_a_resource_setup_instruction():
@@ -257,6 +330,15 @@ def test_time_evidence_before_pagination_and_never_accepted_from_projection():
     assert assess_time(SimpleNamespace(query="Gateway раньше"), page)["signals"][
         "time_evidence"
     ]
+
+
+@pytest.mark.parametrize("body", [
+    "TODO: run py_compile with os.devnull.",
+    "Can we use py_compile with os.devnull?",
+    "Plans:\nUse py_compile with os.devnull.",
+])
+def test_implicit_language_requires_a_factual_sentence(body):
+    assert missing_subjects("Which Python feature uses py_compile with os.devnull?", [hit(body)])
 
 
 def test_translatable_capitalized_words_are_not_missing_product_names():

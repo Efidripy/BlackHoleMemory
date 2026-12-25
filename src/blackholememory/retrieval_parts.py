@@ -513,6 +513,44 @@ def supported_tail(query, result, memories):
     return not missing_subjects(query, [{"content": "\n".join(assertions)}])
 
 
+def verified_refusal(query, result, memories):
+    """Revisit a soft refusal only with distinct cited answers on this page."""
+    from .retrieval_corroboration import missing_subjects
+    from .retrieval_references import lookup_keys
+    from .retrieval_supporting import _flag
+
+    signals = result["signals"]
+    detail = signals.get("parts") or {}
+    if (
+        result.get("status") != "none"
+        or result.get("reason") not in {"low_query_coverage", "context_only"}
+        or detail.get("status") != "complete"
+        or max(detail["positions"]) > 7
+        or any(signals.get(k) for k in ("open_temporal_conflict", "possible_conflict", "time_intent"))
+    ):
+        return False
+    sources = set()
+    parts = split_parts(query)
+    proofs = signals.get("part_evidence", [])
+    if not parts or len(proofs) != len(parts):
+        return False
+    for part, ref in zip(parts, proofs, strict=True):
+        row = memories[ref["position"] - 1]
+        identity = (row.get("metadata") or {}).get("source_id") or row.get("id")
+        if not isinstance(identity, str) or not identity.strip() or identity in sources or _flag(row, "reviewed_relevance"):
+            return False
+        quote = _source(row)[ref["start"]:ref["end"]]
+        keys = set(lookup_keys(part, query=True))
+        if not keys or not keys <= set(lookup_keys(quote)) or missing_subjects(part, [{"content": quote}]):
+            return False
+        terms = _concepts(_words(quote)).keys() - _GENERIC
+        asked = _concepts(_words(part)).keys()
+        if len(terms - asked) < 2 or len(terms & asked) < 2:
+            return False
+        sources.add(identity)
+    return True
+
+
 def evidence_window(result: dict, memories: list[dict]) -> dict:
     """Describe the smallest useful reader prefix. Never alter the API page."""
     signals = result.get("signals") or {}

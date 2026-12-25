@@ -38,6 +38,7 @@ from .retrieval_parts import (
     assess_parts,
     evidence_window,
     supported_tail,
+    verified_refusal,
     rank_parts,
     split_parts,
     release_size,
@@ -240,13 +241,25 @@ def historical_question(query: str) -> bool:
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
     parts = [part.casefold().replace("ё", "е") for part in split_parts(query)]
+    if parts and any(_PRESENT.search(event_wording(part)) for part in parts):
+        # A separate current-state question must not inherit another
+        # clause's historical scope, even after an explicit "previously".
+        return False
+    if parts and all(historical_question(part) for part in parts):
+        return True
+    if parts and any(
+        re.match(r"^(?:(?:what|where|which|how|who) )?(?:is|are|does|do|can)\b", part)
+        or _CURRENT_REQUEST.search(part) or _FUTURE_REQUEST.search(part)
+        for part in parts
+    ):
+        return False
     if not _PRESENT.search(event_wording(text)) and documented_event(
         text, parts, dated=month
     ):
         return True
     if _past_event(text, parts, anchored):
         return True
-    if parts and not anchored:
+    if parts and not month:
         # A cause, the fix and its outcome can each be a separate question.
         # A single past-tense setup cannot opt the other questions into history.
         return not _PRESENT.search(text) and all(
@@ -301,6 +314,16 @@ def explicit_scope(request: Any) -> bool:
     )
 
 
+def _whole_history(query: str) -> bool:
+    """A named month may date a single event without dating a second question."""
+    if not historical_question(query):
+        return False
+    parts = split_parts(query)
+    if parts and _MONTH.search(query.casefold()):
+        return all(historical_question(part) for part in parts)
+    return True
+
+
 def plan_scope(request: Any):
     scope = getattr(request, "history_scope", None)
     historical = getattr(request, "include_historical", None)
@@ -308,7 +331,7 @@ def plan_scope(request: Any):
     inferred = (
         not explicit_scope(request)
         and hasattr(request, "model_copy")
-        and historical_question(request.query)
+        and _whole_history(request.query)
     )
     if inferred:
         # A local copy is also used by the empty-vector fallback. Never change
@@ -341,6 +364,8 @@ def evaluate(request: Any, memories: list[dict]) -> dict:
     if not getattr(request, "projects", None) and supported_tail(
         request.query, result, memories
     ):
+        result = {**result, "status": "weak", "reason": "verified_clause_sources"}
+    if not explicit_scope(request) and verified_refusal(request.query, result, memories):
         result = {**result, "status": "weak", "reason": "verified_clause_sources"}
     return evidence_window(result, memories)
 
@@ -856,7 +881,14 @@ def merge_parts(query, project, hits, batches):
 
 def finalize_scope(response: dict, history, inferred: bool) -> dict:
     """Expose the effective scope in full and compact responses, without query text."""
-    if inferred or history.include_historical:
+    retry = (response.get("retrieval") or {}).get("history_retry") or {}
+    if retry.get("status") == "selected_parts":
+        response["retrieval"]["history"] = {
+            "scope": "current",
+            "inferred": True,
+            "historical_parts": retry["historical_parts"],
+        }
+    elif inferred or history.include_historical:
         response.setdefault("retrieval", {})["history"] = {
             "scope": history.scope,
             "inferred": bool(inferred),

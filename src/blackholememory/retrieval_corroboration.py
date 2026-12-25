@@ -53,6 +53,42 @@ _REFERENCE_RANGE = re.compile(
     r"(?:(?:[-–—]|\.\.)(?P=stem)|(?P<short>\.\.))"
     r"(?P<last>[0-9]{1,8})(?![\w+/-]|\.[\w.])"
 )
+_SESSION_TASK = re.compile(
+    r"(?im)^(?:[\w.-]{1,80}[ \t]+)?hybrid session record:[ \t]*\r?\n"
+    r"title:[ \t]+([a-z]{1,6}\d{1,6}-[a-z]{2,12}-\d{1,8})"
+    r"(?:-[a-z]{3,32}){2,10}[ \t]*\r?\ndone:[ \t]+\S"
+)
+_PYTHON_SYMBOL = re.compile(
+    r"(?<![\w.-])(?:py_compile|compileall|importlib\.util|pathlib\.Path|"
+    r"sys\.(?:executable|version_info|modules)|os\.(?:devnull|environ|path\.join))"
+    r"(?![\w-]|\.\w)"
+)
+
+
+def _source_references(text: str):
+    yield from references(_separate_endpoints(text))
+    # Only a generated session title can append a descriptive slug to
+    # a phase-qualified task ID. A release tag in prose stays indivisible.
+    if match := _SESSION_TASK.search(text[:1024]):
+        yield match[1].casefold()
+
+
+def _python_evidence(query: str, memories: list[dict]) -> bool:
+    """Require independent standard-library names together in factual text."""
+    from .retrieval_parts import _sentences
+
+    symbols = set(_PYTHON_SYMBOL.findall(query))
+    if len({word.partition(".")[0] for word in symbols}) < 2:
+        return False
+    for hit in memories:
+        body = strip_questions(
+            str(hit.get("content") or hit.get("memory") or "")[:16384]
+        )
+        body = re.split(r"(?im)^[ \t]*(?:синонимы|synonyms):", body, maxsplit=1)[0]
+        for start, end in _sentences(body):
+            if symbols.issubset(_PYTHON_SYMBOL.findall(body[start:end])):
+                return True
+    return False
 
 
 def _separate_endpoints(text: str) -> str:
@@ -118,7 +154,7 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     query = _separate_endpoints(query)
     requested = set(references(query))
     if requested and not requested.issubset(
-        name for hit in memories for name in references(_separate_endpoints(_text(hit)))
+        name for hit in memories for name in _source_references(_text(hit))
     ):
         return True
     # Already validated references must not be reinterpreted as a
@@ -232,15 +268,17 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
         texts = [
             re.sub(r"[\w-]+", lambda m: aliases.get(m[0], m[0]), text) for text in texts
         ]
-    if len(names) == 1:
-        name = next(iter(names))
-        if not any(name in re.findall(r"[a-z]+", text) for text in texts):
-            return True
-        return missing_setup_context(query, name, texts[:3])
     # A result mentioning only one named system cannot establish a relationship
     # to another, absent one. Distinct records may supply the two names.
     present = {word for text in texts for word in re.findall(r"[a-z]+", text)}
-    return not names.issubset(present)
+    missing = names - present
+    if missing and not (
+        missing == {"python"} and _python_evidence(query, memories[:5])
+    ):
+        return True
+    return len(names) == 1 and missing_setup_context(
+        query, next(iter(names)), texts[:3]
+    )
 
 
 def protect_joint_leader(hits: list[dict]) -> list[dict]:
