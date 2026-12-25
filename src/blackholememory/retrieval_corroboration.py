@@ -14,6 +14,10 @@ from .retrieval_language import (
 )
 
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
+_PHRASE = re.compile(
+    r'["«“`]([А-ЯЁA-Z][\w-]{1,48}(?:[ \t]+[\w-]{1,48}){1,5})["»”`]'
+)
+_WEEKDAY = re.compile(r"(?i)\bon ((?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b")
 _QUESTION = re.compile(
     r"^\s*(?:how|what|when|where|why|which|who|whose|whom|did|does|do|is|was|were|has|can)\b",
     re.I,
@@ -128,6 +132,17 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     """Check all literal names, including two-part PascalCase product names."""
     if len(query) > 512:
         return False
+    for phrase in _PHRASE.findall(query):
+        # A quoted name must occur together. Never join separate titles,
+        # neighbouring records or a generated search appendix to supply it.
+        from .retrieval_supporting import _APPENDIX
+
+        pattern = r"(?<![\w-])" + r"[ \t]+".join(map(re.escape, phrase.split())) + r"(?![\w-])"
+        if not any(
+            re.search(pattern, _APPENDIX.split(_text(hit), maxsplit=1)[0], re.I)
+            for hit in memories
+        ):
+            return True
     # A UUID beginning with a digit can otherwise be parsed as a shorter
     # hyphenated product name starting at its second group.
     uuids = {token.lower() for token in _UUID.findall(query)}
@@ -271,6 +286,10 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
     # A result mentioning only one named system cannot establish a relationship
     # to another, absent one. Distinct records may supply the two names.
     present = {word for text in texts for word in re.findall(r"[a-z]+", text)}
+    for day in _WEEKDAY.findall(query):
+        singular = day.casefold().removesuffix("s")
+        if singular in present or singular + "s" in present:
+            present.add(day.casefold())
     missing = names - present
     if missing and not (
         missing == {"python"} and _python_evidence(query, memories[:5])

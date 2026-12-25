@@ -191,7 +191,12 @@ def parse_time(query: str) -> TimeIntent | None:
     dates, versions = _dates(text), _versions(text)
     if dates:
         versions += tuple(sorted(release_labels(text)))
-    past, current = bool(_PAST.search(text)), bool(_CURRENT.search(text))
+    # "Before doing X" can order the steps of a current procedure. Preserve
+    # independent history cues and explicit dates, versions and comparisons.
+    temporal = text
+    if re.search(r"\b(?:must|should|need to|have to|required to)\b", text):
+        temporal = re.sub(r"\bbefore (?=[a-z]{3,}ing\b)", "", text)
+    past, current = bool(_PAST.search(temporal)), bool(_CURRENT.search(text))
     change = bool(_CHANGE.search(text))
     why = bool(_WHY.search(text) and change)
     comparison = bool(

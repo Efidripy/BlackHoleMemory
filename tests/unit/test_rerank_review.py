@@ -108,3 +108,32 @@ def test_named_component_tied_to_completed_check():
     assert not check_span(query, body.replace("quarantine", "plugin"))
     assert not check_span(query, body + "; Focused 18 tests passed")
     assert not check_span(query, body.replace("Focused", "Full"))
+
+
+def test_optional_counter_review_must_quote_the_local_reading():
+    from blackholememory.rerank_review import reconsider
+
+    q = "How many focused tests passed for validator bounds in AX-82?"
+    body = (
+        "done: AX-82 validator bounds applied\nchecks: Focused 26 tests passed; docs ok"
+    )
+    records = [{"content": "done: AX-81 unrelated"}, {"content": body}]
+    initial = ([1], [2], [])
+    attempts = []
+
+    async def post(client, endpoint, payload, timeout, parser):
+        attempts.append(payload)
+        return parser(json.dumps({"id": 2, "quote": quote}))
+
+    def run():
+        return asyncio.run(
+            reconsider(initial, q, records, 8, post, None, "test", "example")
+        )
+
+    quote = "Focused 26 tests passed"
+    assert run() == ([2, 1], [], [])
+    quote = "Focused 13 tests passed"
+    assert run() == initial
+    records.append({"content": body.replace("26", "13")})
+    assert run() == initial
+    assert len(attempts) == 2

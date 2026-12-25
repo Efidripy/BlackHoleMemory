@@ -86,7 +86,9 @@ def review_sources(
     return sources
 
 
-def verified_choice(text: str, query: str, sources: dict[int, list[str]]) -> int | None:
+def verified_choice(
+    text: str, query: str, sources: dict[int, list[str]], *, required: str = ""
+) -> int | None:
     result = json.loads(text)
     if not isinstance(result, dict) or set(result) != {"id", "quote"}:
         return None
@@ -96,6 +98,8 @@ def verified_choice(text: str, query: str, sources: dict[int, list[str]]) -> int
         or not isinstance(quote, str)
         or not 12 <= len(quote.strip()) <= 240
     ):
+        return None
+    if required not in quote:
         return None
     # A title may identify the record, but is never evidence for the answer.
     if not any(
@@ -124,13 +128,41 @@ def verified_choice(text: str, query: str, sources: dict[int, list[str]]) -> int
     return pos
 
 
+def _disputed_reading(query, selected, direct, context):
+    """Revisit a numeric verdict only for a unique locally verified alternative."""
+    from .retrieval_counters import counter_request
+    from .retrieval_readings import check_span
+
+    if not counter_request(query):
+        return None
+    readings = {}
+    for pos, row in enumerate(selected, 1):
+        body = str(row.get("content") or row.get("memory") or "")
+        if span := check_span(query, body):
+            readings[pos] = body[slice(*span)]
+    if len(readings) != 1:
+        return None
+    pos, value = next(iter(readings.items()))
+    if pos in direct or pos not in context:
+        return None
+    return pos, value
+
+
 async def reconsider(
     response, query, selected, remaining, post, client, endpoint, model
 ):
     """Retain the first refusal unless a separate provider call proves a quote."""
     direct, context, irrelevant = response
-    if direct or not context:
+    if not context:
         return response
+    reading = None
+    if direct:
+        if not _COUNT.search(query):
+            return response
+        reading = _disputed_reading(query, selected, direct, context)
+        if not reading:
+            return response
+        context = [reading[0]]
     sources = review_sources(query, selected, context)
     budget = review_budget(remaining)
     if not sources or budget < 1:
@@ -159,7 +191,9 @@ async def reconsider(
                     **local_chat_kwargs(),
                 },
                 budget,
-                lambda text: verified_choice(text, query, sources),
+                lambda text: verified_choice(
+                    text, query, sources, required=reading[1] if reading else ""
+                ),
             )
     except Exception:
         # A failed optional call must not discard the first model's refusal.
@@ -169,4 +203,4 @@ async def reconsider(
         record_rerank_outcome("completed", "review_declined")
         return response
     record_rerank_outcome("completed", "review_confirmed")
-    return [choice], [n for n in context if n != choice], irrelevant
+    return [choice, *direct], [n for n in response[1] if n != choice], irrelevant

@@ -24,7 +24,7 @@ from .retrieval_clause_sources import (
     same_passage,
     usable,
 )
-from .retrieval_event_intent import documented_event, event_wording
+from .retrieval_event_intent import _NAME, documented_event, event_wording
 from .retrieval_structured import structured_evidence
 from .retrieval_references import references, revisions
 from .retrieval_check_evidence import check_evidence
@@ -224,6 +224,54 @@ def _past_event(text: str, parts: list[str], anchored: bool) -> bool:
     )
 
 
+_YEAR_EVENT = re.compile(
+    r"\b(?:rode|won|flew|swam|built|sold|wrote|sang|taught|raised|collected|gathered|"
+    r"reopened|when did (?:[\w-]+ ){1,8}reopen|who cut|"
+    r"(?:собрал|выиграл|победил|проехал|построил|открыл|заработал|перенесл|переехал|"
+    r"посадил|провел|успел|отправил|привезл|доставил|принял|выпустил|прожил|"
+    r"перевезл|прижил|основал|создал|закрыл|появил|начал)[аио]?(?:ся|сь)?)\b"
+)
+_CALENDAR_YEAR = re.compile(
+    rf"\b(?:(?:in|during|в)(?: (?:{_IN_MONTH}))?|осенью|весной|зимой|летом) "
+    r"([1-9]\d{3})(?:\s+год[ау]\b|"
+    r"(?=$|[?!,;]|\.(?!\w)|\s+(?:and|и|а|at|in|after|before|during|в|на|после|до)\b))"
+)
+_NOT_FINISHED = re.compile(
+    r"\b(?:planned|scheduled|expected|proposed|intended|going to|might|could|would|"
+    r"next|still|live|owns|leads|uses|runs|holds|stores|keeps|supports|plan(?:s)? to|план\w*|запланир\w*|ожида\w*|долж\w*|буд\w*|"
+    r"предстоит|собираются|работает|остается|стоит ли|по-прежнему|хранятся|действует)\b"
+)
+
+
+def _calendar_event(text: str, parts: list[str]) -> bool | None:
+    """A past calendar year can date coordinated events, never an unrelated request."""
+    years = _CALENDAR_YEAR.findall(text)
+    if years and _NOT_FINISHED.search(text):
+        return False
+    if not _YEAR_EVENT.search(text):
+        return None
+    if not years:
+        # A release number or issue suffix cannot serve as a calendar anchor.
+        return False if re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text) else None
+    if any(int(year) >= datetime.now(timezone.utc).year for year in years):
+        return False
+    if any(p.search(text) for p in (
+        _PRESENT, _FUTURE_REQUEST, _CURRENT_REQUEST, _NOT_FINISHED,
+    )):
+        return False
+    if _PRESENT_ACTION.search(re.sub(r"\bуспел[аои]? [а-я]+ть\b", "", text)):
+        return False
+    clauses = parts or [text]
+    for index, clause in enumerate(clauses):
+        # A previous question, unlike a conjunction, cannot supply a missing date.
+        if (not index or re.search(r"[?;]\s*\w", text)) and not _CALENDAR_YEAR.search(clause):
+            return False
+        wording = _NAME.sub(" ", clause)
+        if not _EVENT.search(wording) or not (_YEAR_EVENT.search(wording) or _ACTION.search(wording)):
+            return False
+    return True
+
+
 def historical_question(query: str) -> bool:
     """A version, a timestamp, or the word 'history' alone is not consent."""
     if not query or len(query) > 1024:
@@ -257,6 +305,9 @@ def historical_question(query: str) -> bool:
     frame = bool(_EVENT_FRAME.search(text))
     anchored = bool(_HISTORY_ANCHOR.search(text)) or month or frame
     parts = [part.casefold().replace("ё", "е") for part in split_parts(query)]
+    calendar = _calendar_event(text, parts)
+    if calendar is not None:
+        return calendar
     if parts and any(_PRESENT.search(event_wording(part)) for part in parts):
         # A separate current-state question must not inherit another
         # clause's historical scope, even after an explicit "previously".
@@ -336,6 +387,9 @@ def _whole_history(query: str) -> bool:
         return False
     parts = split_parts(query)
     if parts and _MONTH.search(query.casefold()):
+        normalized = " ".join(query.casefold().replace("ё", "е").split())
+        if _calendar_event(normalized, [p.casefold().replace("ё", "е") for p in parts]):
+            return True
         return all(historical_question(part) for part in parts)
     return True
 
