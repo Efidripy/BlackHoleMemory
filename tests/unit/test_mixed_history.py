@@ -161,6 +161,19 @@ def test_never_use_history_for_missing_current_source():
     )
 
 
+@pytest.mark.parametrize("filler", [
+    "Справочник Beacon о службе Atlas.",
+    "Службу Atlas перезапускали через панель.",
+    "Службу Atlas восстанавливали.",
+])
+def test_reference_or_different_action_does_not_cancel_history(filler):
+    rows = [NOW, {"id": "noise", "project": "demo", "content": filler}]
+    deps = backend(rows, ([THEN], 1))
+    result = asyncio.run(MemorySearchService(deps).execute(Request(query=QUERY, project="demo")))
+    assert result["retrieval"]["history_retry"]["status"] == "selected_parts"
+    assert result["answerability"]["signals"]["parts"]["positions"] == [3, 1]
+
+
 def test_exhausted_budget_and_cancellation():
     deps = backend([NOW], None)
     result, info = asyncio.run(

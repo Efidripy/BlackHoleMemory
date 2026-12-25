@@ -45,6 +45,8 @@ _APPENDIX = re.compile(
     r"(?im)^[ \t]*(?:вопросы|questions|синонимы|synonyms|generated questions)\s*:"
 )
 _EXCLUDED = ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
+_METHOD = re.compile(r"(?i)^(?:как\b|каким способом\b|how\b(?! (?:long|much|many)\b))")
+_PAST_METHOD = re.compile(r"(?i)\b(?:did|was|were|[а-яё]{3,}л[аио]?)\b")
 _CONDITION = re.compile(
     rf"^(?:if|when|after|in|for|under|если|когда|после)\b[^,;?]{{2,200}},\s*(?={_QUESTION})",
     re.I,
@@ -274,6 +276,10 @@ def _coverage(
     parts = inherit_metric(parts)
     strict = [check_request(p) for p in parts]
     terms = [set(_concepts(_words(part))) for part in parts]
+    actions = [
+        words & {"restore", "restart"} if _METHOD.match(part) else set()
+        for part, words in zip(parts, terms, strict=True)
+    ]
     differences = [[row - other for other in terms if row - other] for row in terms]
     support = []
     try:
@@ -323,6 +329,11 @@ def _coverage(
                 if strict[index] or index in covered or not (terms[index] & present):
                     continue
                 if not all(delta & present for delta in differences[index]):
+                    continue
+                if actions[index] and (
+                    not actions[index] <= present
+                    or (_PAST_METHOD.search(part) and not present - terms[index] - _GENERIC)
+                ):
                     continue
                 if not has_answer_focus(part, sentence) or not assertion_matches(
                     part, sentence
