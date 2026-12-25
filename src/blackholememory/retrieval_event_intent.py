@@ -63,8 +63,12 @@ _COMPLETED = re.compile(
     r"перечислил|подтвердил|зафиксировал|записал|выдал|дал|отметил|сообщил|"
     r"отразил|объяснил|сопровождал|передал)[аои]?(?:ся|сь)?|(?:произо|про)ш(?:ел|л[аои])|"
     r"занесли|внесли|привели|вошли|сочли|нашли|принесли|"
+    r"выш(?:ел|л[аои])|запустил(?:ся|[аои]сь)|оказал(?:ся|[аои]сь)|"
+    r"распределил(?:ся|[аои]сь)|насчитал[аои]?|ограничил[аои]?|разрешил[аои]?|"
+    r"избежали|выставляли|вырос(?:л[аои])?|завершил(?:ся|[аои]сь)|"
     r"passed|failed|fed|accompanied|followed|preceded|happened|"
-    r"returned|reported|recorded|completed|ran|gave|took|showed|found|covered(?! by\b))\b"
+    r"returned|reported|recorded|completed|ran|gave|took|showed|found|"
+    r"produced|counted|reached|grew|shipped|covered(?! by\b))\b"
 )
 _NON_PAST = re.compile(
     r"\b(?:is|are|does|do|can|must|needs?|requires?|remains?|going to|what to|where to|"
@@ -74,7 +78,7 @@ _NON_PAST = re.compile(
 )
 _ATTRIBUTIVE = re.compile(
     r"\b(which|how many|the|of|about|for|all|any) "
-    r"(?:[a-z]+ly )?(?:passed|failed|reported|recorded|completed|returned|covered) "
+    r"(?:[a-z]+ly )?(?:passed|failed|reported|recorded|completed|returned|covered|produced|counted|shipped) "
     r"(?!(?:after|before|during|on|in|at|with|under|for|when|by|because|from|without)\b)(?=[a-z])"
 )
 
@@ -121,11 +125,15 @@ def _completed_question(text: str, parts: list[str]) -> bool:
     completed = False
     for clause in clauses:
         wording = _NAME.sub(" ", clause)
-        if not (_ASK.search(wording) or wording.startswith("did ")):
+        if not (
+            _ASK.search(wording)
+            or wording.startswith("did ")
+            or (completed and re.match(r"^[а-я]{3,}л[аои]?(?:ся|сь)? ли\b", wording))
+        ):
             return False
         if _completed_predicate(wording):
             completed = True
-        elif not _PAST.search(wording):
+        elif not (_PAST.search(wording) or re.search(r"\bбыл[аои]?\b", wording)):
             return False
     return completed
 

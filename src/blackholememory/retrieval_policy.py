@@ -559,10 +559,18 @@ def prepare_review(query, project, rows, additions, lesson):
     from .retrieval_clauses import reserve_candidates
     from .retrieval_components import prefer_components
     from .retrieval_decisions import reserve_decisions
+    from .retrieval_measurement_hints import admit_measurements
     from .retrieval_recall import reserve_paraphrases
     from .retrieval_references import reserve_references
 
     if not lesson:
+        numeric, other = [], []
+        for hit in additions:
+            route = (hit.get("metadata") or {}).get("retrieval_route")
+            (numeric if route == "measurement" else other).append(hit)
+        if numeric and rows:
+            rows = rows + admit_measurements(query, project, numeric)
+        additions = other
         rows = admit_hints(query, project, rows, additions)
         included = {id(row) for row in rows}
         additions = [row for row in additions if id(row) not in included]

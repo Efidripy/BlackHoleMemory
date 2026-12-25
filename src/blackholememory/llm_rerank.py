@@ -441,6 +441,23 @@ def _apply_scores_and_rank(
         return base, -index
 
     ranked = sorted(enumerate(selected), key=sort_key, reverse=True)
+    if blend:
+        # A one-place listwise step (0.35) and the hybrid prior (e.g. 3/9)
+        # can nearly cancel. Retain the incoming order for direct answers
+        # in that narrow band. Anchor groups on their leader to avoid chains.
+        start = 0
+        while start < len(ranked):
+            anchor = sort_key(ranked[start])[0]
+            stop = start + 1
+            if scores[ranked[start][0]] >= 5:
+                while (
+                    stop < len(ranked)
+                    and scores[ranked[stop][0]] >= 5
+                    and anchor - sort_key(ranked[stop])[0] <= 0.05
+                ):
+                    stop += 1
+                ranked[start:stop] = sorted(ranked[start:stop], key=lambda item: item[0])
+            start = stop
     return [hit for _, hit in ranked] + list(hits[top_n:])
 
 

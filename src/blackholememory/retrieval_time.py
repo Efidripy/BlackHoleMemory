@@ -53,6 +53,28 @@ _NAMED_DAY = re.compile(
 )
 
 
+_MONTH_DAY = re.compile(
+    rf"\b(?P<month>{_MONTH}) (?P<day>\d{{1,2}})\b(?:,? (?P<year>\d{{4}})\b)?"
+)
+
+
+def calendar_month_spans(query: str) -> set[tuple[int, int]]:
+    """Recognize month names in dates without inferring an observation year."""
+    spans = set()
+    for match in _MONTH_DAY.finditer(query.lower()):
+        try:
+            # A leap year permits February 29 when the year is unspecified.
+            date(
+                int(match["year"] or 2000),
+                _MONTH_NUMBERS[match["month"]],
+                int(match["day"]),
+            )
+        except ValueError:
+            continue
+        spans.add(match.span("month"))
+    return spans
+
+
 def _normalize_day(match: re.Match) -> str:
     month = _MONTH_NUMBERS[match["month"] or match["month_us"]]
     day = int(match["day"] or match["day_us"])
@@ -200,6 +222,10 @@ def parse_time(query: str) -> TimeIntent | None:
         else "transition"
     )
     stripped = _VERSION.sub(" ", _DATE.sub(" ", text))
+    if versions:
+        stripped = re.sub(
+            r"\bкодово(?:е имя|го имени|му имени|м именем)\b", "codename", stripped
+        )
     for pattern in (_CURRENT, _PAST, _WHY, _CHANGE, _COMPARE, _ASOF, _BOUND):
         stripped = pattern.sub(" ", stripped)
     topics = frozenset(t for t in _tokens(stripped) if t not in _SKIP and len(t) >= 3)
@@ -301,7 +327,18 @@ def _match(
     content = strip_questions(content)
     title = meta.get("raw_title") or (None if hydrated else record.get("title")) or ""
     text = (str(title)[:400] + " " + content).casefold().replace("ё", "е")
-    overlap = _topic_overlap(intent.topics, text)
+    release_name = bool(intent.versions and "codename" in intent.topics)
+    overlap = _topic_overlap(
+        intent.topics - {"codename"} if release_name else intent.topics, text
+    )
+    if release_name:
+        # A translated release attribute must belong to the requested
+        # version, not an unrelated line in a change log.
+        lead = _PART.split(content[:400], maxsplit=1)[0].casefold()
+        if _versions(lead) == intent.versions and re.search(
+            r"\b(?:codename|кодовое имя)\b", lead
+        ):
+            overlap += 1
     translated = None
     if intent.topics and not overlap:
         translated = _translated_release(intent, content)

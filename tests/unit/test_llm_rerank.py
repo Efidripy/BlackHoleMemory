@@ -208,6 +208,19 @@ def test_blend_lets_hybrid_rank_break_close_model_scores(monkeypatch):
     assert result[0]["metadata"]["llm_rerank_score"] == 2.0
 
 
+def test_near_tied_direct_grades_keep_prior_without_changing_scores(monkeypatch):
+    monkeypatch.setenv("BHM_LLM_RERANK_BLEND", "0.3")
+    hits = [{"id": i} for i in range(11)]
+    scores = {i: 1.5 for i in range(10)}
+    scores.update({0: 9.65, 1: 10.0, 2: 9.3})
+    result = llm_rerank._apply_scores_and_rank(hits, hits[:10], scores, 10)
+    assert [h["id"] for h in result] == list(range(11))
+    assert result[0]["metadata"]["llm_rerank_score"] == 9.65
+    assert result[-1] == {"id": 10}
+    monkeypatch.setenv("BHM_LLM_RERANK_BLEND", "0")
+    assert llm_rerank._apply_scores_and_rank(hits, hits[:10], scores, 10)[0]["id"] == 1
+
+
 def test_default_does_not_skip_confident_head(monkeypatch):
     _configure(monkeypatch)
     hits = _confident_hits()

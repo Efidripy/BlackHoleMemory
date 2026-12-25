@@ -106,11 +106,17 @@ def clause_hints(service, project, query):
 
 def find_suggestions(service, project, query):
     """Combine exact and complementary candidates in one bounded read."""
+    from .retrieval_measurement_hints import measurement_hints
+
     wanted = lookup_keys(query, query=True)
     suggested = title_candidates(service, project, wanted, set()) if wanted else []
     known = {hit["id"] for hit in suggested}
     extra = clause_hints(service, project, query)
-    return suggested + [hit for hit in extra if hit["id"] not in known]
+    suggested.extend(hit for hit in extra if hit["id"] not in known)
+    known.update(hit["id"] for hit in extra)
+    return suggested + [
+        hit for hit in measurement_hints(service, project, query) if hit["id"] not in known
+    ]
 
 
 def admit_hints(query, project, rows, additions):

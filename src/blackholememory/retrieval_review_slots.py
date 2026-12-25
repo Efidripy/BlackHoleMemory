@@ -34,7 +34,7 @@ def _keys(text, *, query=False):
     }
 
 
-def _record(row):
+def _record(row, *, include_title=True):
     source = _HINTS.split(_passage(row), maxsplit=1)[0]
     if len(source) > 6000:
         source = re.sub(r"\S+$", "", source[:6000])
@@ -47,7 +47,7 @@ def _record(row):
         body = "\n".join(v for k, v in fields if k.casefold() != "title")
         if not body:
             return set(), set(), ""
-        return subject, _keys(body), title + "\n" + body
+        return subject, _keys(body), title + "\n" + body if include_title else body
     source = _NON_FACT.split(source, maxsplit=1)[0]
     return set(), _keys(source), source
 

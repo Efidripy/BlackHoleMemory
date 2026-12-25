@@ -24,7 +24,7 @@ _RU_DESCRIPTOR = re.compile(
     r"([A-Z][A-Za-z]{1,48}\d{0,8})-"
     r"(?:(?:лаунчер|сервер|сервис|метод|статус|клиент|плагин|компонент|агент|"
     r"скрипт|запрос|ответ|код|валидатор|отч[её]т|файл|адаптер|интерфейс|контракт|формат|"
-    r"экспорт|импорт|проект|репозиторий|тест|документ|объект|артефакт)"
+    r"экспорт|импорт|проект|репозиторий|тест|документ|объект|артефакт|плейбук)"
     r"(?:а|у|ом|е|ы|ов|ам|ами|ах)?|модул(?:ь|я|ю|ем|е|и|ей|ям|ями|ях))"
 )
 _RELEASE_LABEL = re.compile(
@@ -174,11 +174,11 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
     if not russian and "?" not in query and not _QUESTION.search(query):
         # Keyword searches can deliberately ask for a broader semantic match.
         return False
-    # A month in a fully specified date is not a named product. Keep
-    # bare names such as "May" subject to the usual literal checks.
-    from .retrieval_time import _NAMED_DAY
+    # A month with a calendar day is not a product. Keep bare names such
+    # as "March" and impossible dates subject to the literal checks.
+    from .retrieval_time import calendar_month_spans
 
-    date_words = {m.span("month_us") for m in _NAMED_DAY.finditer(query.lower())}
+    date_words = calendar_month_spans(query)
     names = {
         match[0].casefold()
         for match in _NAME.finditer(query)
@@ -193,6 +193,21 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
     if not names:
         return False
     texts = [_text(hit).casefold() for hit in memories[:5]]
+    if "blackholememory" in names and any(
+        (hit.get("project") or (hit.get("metadata") or {}).get("project"))
+        == "blackholememory"
+        and re.search(r"\bbhm\b", text)
+        for hit, text in zip(memories[:5], texts)
+    ):
+        # Expand only the established project alias, preserving the
+        # independent setup-context checks below.
+        texts = [
+            re.sub(r"\bbhm\b", "blackholememory", text)
+            if (hit.get("project") or (hit.get("metadata") or {}).get("project"))
+            == "blackholememory"
+            else text
+            for hit, text in zip(memories[:5], texts)
+        ]
     if aliases := _product_aliases(query):
         texts = [
             re.sub(r"[\w-]+", lambda m: aliases.get(m[0], m[0]), text) for text in texts

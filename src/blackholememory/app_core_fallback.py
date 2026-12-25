@@ -960,7 +960,10 @@ async def federated_search(
             ranked_hits = review_pool(query, project_name, ranked_hits, batches)
             ranked_hits = reserve_reference_pairs(query, project_name, ranked_hits)
         if not lesson:
+            from .retrieval_measurement_hints import reserve_measurements
+
             ranked_hits = reserve_work_records(query, project_name, ranked_hits, batches)
+            ranked_hits = reserve_measurements(query, project_name, ranked_hits)
     if include_rerank:
         admission.release()
     stages["model_input"] = source_positions(ranked_hits)
