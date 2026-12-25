@@ -17,6 +17,7 @@ import httpx
 from .paid_llm_metrics import _METRIC_LOCK, record_rerank_usage
 from .rerank_parsing import _parse_listwise, _parse_listwise3
 from .rerank_passages import focused_passage
+from . import rerank_review
 from .retrieval_evidence import _tokens
 from .retrieval_references import references
 from .rerank_cache import Grades, ScoreCache, score_key
@@ -399,6 +400,7 @@ async def _request_listwise3(
     selected: Sequence[Mapping[str, Any]],
     timeout_s: float,
 ) -> tuple[list[int], list[int], list[int]]:
+    started = time.perf_counter()
     blocks = _listwise3_candidate_text(selected, query)
     user_prompt = outbound(f"Вопрос: {query}\n" + "\n".join(blocks))
     response = await _recorded_post(
@@ -417,7 +419,10 @@ async def _request_listwise3(
         timeout_s,
         lambda text: _parse_listwise3(text, len(selected)),
     )
-    return response
+    return await rerank_review.reconsider(
+        response, query, selected, timeout_s - (time.perf_counter() - started),
+        _recorded_post, client, endpoint, model,
+    )
 
 
 def _apply_scores_and_rank(

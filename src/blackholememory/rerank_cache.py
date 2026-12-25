@@ -60,6 +60,10 @@ def score_key(
                 meta.get("content_sha256"),
                 hit.get("title") or meta.get("raw_title"),
                 hit.get("content") or hit.get("memory") or "",
+                tuple(
+                    bool(hit.get(key) or meta.get(key))
+                    for key in ("no_direct_answer", "possible_conflict", "open_temporal_conflict", "reviewed_relevance")
+                ),
             )
         )
     return digest.digest()

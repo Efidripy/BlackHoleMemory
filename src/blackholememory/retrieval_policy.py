@@ -229,6 +229,15 @@ def historical_question(query: str) -> bool:
     if not query or len(query) > 1024:
         return False
     text = " ".join(query.casefold().replace("ё", "е").split())
+    # A relative clause inside the introduction can describe an old report
+    # while the actual question asks about a present setting.
+    intro = re.match(
+        r"^(?:in|during|at the (?:time|close|end|start) of)\b[^,;?]{1,140}"
+        r"\b(?:that|which)\b[^,;?]{1,80},\s*(?=(?:which|where|how|what|who)\b)",
+        text,
+    )
+    if intro and not historical_question(text[intro.end() :]):
+        return False
     # A relative clause can identify the object of a present-day lookup.
     # Its past verb must not widen the scope of the main request.
     if re.search(

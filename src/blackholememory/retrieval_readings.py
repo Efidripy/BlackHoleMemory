@@ -17,7 +17,7 @@ _UNSAFE = re.compile(
     r"если|ожида\w*|пример|план\w*|не|неверн\w*|недействительн\w*|ошибочн\w*)\b|\?"
 )
 _PASSED = re.compile(
-    r"(?i)(?:\d+ focused tests? passed|focused (?:tests? )?\d+ passed|"
+    r"(?i)(?:\d+ focused tests? passed|focused (?:tests? )?\d+(?: tests?)? passed|"
     r"\d+ целевых тестов (?:прошли|пройдено))\.?"
 )
 _GRAPH = re.compile(
@@ -36,6 +36,9 @@ _GRAPH_QUERY = re.compile(
     r"live check of (?:the )?)([\w-]+)(?: metadata parser)?"
 )
 _TOPICS = (
+    (r"файловой системы|filesystem", r"filesystem|файловой системы"),
+    (r"границ\w*|boundar(?:y|ies)", r"boundar(?:y|ies)|границ\w*"),
+    (r"карантин\w*|quarantine", r"quarantine|карантин\w*"),
     (r"валидатор\w*|validators?", r"validators?|валидатор\w*"),
     (r"процесс\w*|process(?:es)?", r"process(?:es)?|процесс\w*"),
     (
@@ -114,11 +117,20 @@ def check_span(part: str, content: str) -> tuple[int, int] | None:
         ):
             return None
         tail = _TEST_QUERY.sub("", query)
+        # A named component must be present in the same record as the work.
+        # Never borrow it from a neighbouring check or a future plan.
+        titles = re.findall(r"(?im)^title:[ \t]*(.+)$", source[: done[0].start()])
+        if len(titles) == 1 and not _UNSAFE.search(titles[0]) and not (
+            set(_ISSUE.findall(titles[0].casefold())) - set(ids)
+        ):
+            names = set(re.findall(r"(?i)\b[a-z]+(?:-[a-z]+)+\b", titles[0]))
+            for name in names:
+                tail = re.sub(rf"(?<![\w-]){re.escape(name)}(?![\w-])", "", tail, flags=re.I)
         remainder = _ISSUE.sub("", tail)
         for term, _ in _TOPICS:
             remainder = re.sub(rf"(?i)\b(?:{term})\b", "", remainder)
         if re.sub(
-            r"(?i)\b(?:при|в|для|на|и|введении|распространении|for|in|and|on|the)\b",
+            r"(?i)\b(?:при|в|для|на|и|закрытии|введении|распространении|for|in|and|on|the)\b",
             "",
             remainder,
         ).strip():

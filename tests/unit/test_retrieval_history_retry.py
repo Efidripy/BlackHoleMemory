@@ -13,6 +13,8 @@ from blackholememory.memory_search_compact import (
     finalize_search_response,
 )
 from blackholememory.memory_search_service import MemorySearchService
+from blackholememory.retrieval_parts import split_parts
+from blackholememory.retrieval_policy import plan_scope
 
 QUESTION = "Which helpers protected the backup after TASK-873?"
 PRIMARY = {"project": "demo", "id": "p", "content": "An unrelated backup"}
@@ -114,6 +116,85 @@ def test_no_implicit_history_for_operations_or_current_questions(query):
 )
 def test_documented_work(query):
     assert retry.retry_intent(Request(query=query))
+
+
+@pytest.mark.parametrize(
+    "intro", ["At the time of", "At the close of", "At the end of", "During", "In"]
+)
+def test_time_header_stays_with_its_question(intro):
+    question = f"{intro} JOB-827, how many exports passed"
+    assert not split_parts(question + "?")
+    assert plan_scope(Request(query=question + "?"))[2]
+    assert retry.retry_intent(Request(query=question))
+    current = "where are Atlas logs stored now"
+    query = f"{question}, and {current}?"
+    assert split_parts(query) == [question, current]
+    assert not plan_scope(Request(query=query))[2]
+    assert not retry.retry_intent(Request(query=query))
+    assert not retry.retry_intent(Request(query=f"{intro} JOB-827, {current}?"))
+    for fields in ({"history_scope": "current"}, {"include_historical": False}):
+        explicit = Request(query=question, **fields)
+        assert not plan_scope(explicit)[2]
+        assert not retry.retry_intent(explicit)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Где предлагалось вручную сохранить отчёт после аудита?",
+        "Как предлагалось восстановить резервную копию после сбоя?",
+        "Which release marked the transition in OPS-341?",
+        "How many archived entries qualified for migration in OPS-742?",
+        "What did OPS-313 find and how many entries qualified for review in OPS-742?",
+    ],
+)
+def test_past_proposals_and_recorded_outcomes_allow_a_bounded_retry(query):
+    assert plan_scope(Request(query=query))[2]
+    assert not plan_scope(Request(query=query, history_scope="current"))[2]
+    assert not plan_scope(Request(query=query, include_historical=False))[2]
+    assert retry.retry_intent(Request(query=query))
+    assert not retry.retry_intent(Request(query=query, history_scope="current"))
+    assert not retry.retry_intent(Request(query=query, offset=1))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Где предлагается сохранить отчёт после аудита?",
+        "Где предлагалось сохранить отчёт и как это сделать сейчас?",
+        "Which marked entries in OPS-341?",
+        "Which entries marked for migration in OPS-341?",
+        "How many qualified reviewers in OPS-742?",
+        "How many entries qualified for review are available in OPS-742?",
+        "Which release marked the transition?",
+        "How many entries qualified for review in OPS-742 and where to export them?",
+        "In the report that failed, where to export results?",
+        "In the report that failed, which logs for Beacon?",
+        "If the backup completes, which exports passed?",
+        "In the audit, which exports passed? Who maintains Beacon?",
+    ],
+)
+def test_headers_modifiers_and_operations_cannot_trigger_a_retry(query):
+    assert not retry.retry_intent(Request(query=query))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "At the end of the run that failed, which logs for Atlas?",
+        "During the export that failed, where are Atlas logs stored?",
+        "At the close of OPS-321, how many jobs passed on 2999-01-01?",
+        "Which release marked the transition in OPS-341 on 2999-01-01?",
+        "Which release marked the transition in OPS-341 and how do I start it?",
+        "Which entries marked for migration in OPS-341?",
+        "How many qualified reviewers in OPS-742?",
+        "Где предлагалось сохранить отчёт после аудита и как это сделать сейчас?",
+        "Где предлагается сохранить отчёт после аудита?",
+    ],
+)
+def test_new_time_cues_do_not_expand_current_or_unsupported_queries(query):
+    assert not plan_scope(Request(query=query))[2]
+    assert not retry.retry_intent(Request(query=query))
 
 
 def dependencies(candidate, primary=PRIMARY):

@@ -16,6 +16,7 @@ from .retrieval_language import (
     has_answer_focus,
 )
 from .retrieval_evidence import strip_questions
+from .retrieval_event_intent import _NAME, _PAST, _completed_predicate, future_date
 from .retrieval_binding import _BREAK, assertion_matches
 from .retrieval_readings import check_request, check_span, inherit_metric
 from .retrieval_supporting import (
@@ -51,6 +52,25 @@ _CONDITION = re.compile(
     rf"^(?:if|when|after|in|for|under|если|когда|после)\b[^,;?]{{2,200}},\s*(?={_QUESTION})",
     re.I,
 )
+_TIME_HEADER = re.compile(
+    rf"^(?:in|during|at the (?:time|close|end|start) of)\b[^,;?\n]{{2,200}},\s*(?={_QUESTION})",
+    re.I,
+)
+
+
+def question_body(query: str) -> str:
+    """Keep a time header only with the first independent past question."""
+    header = _TIME_HEADER.match(query)
+    if not header:
+        return query
+    first = _BOUNDARY.search(query)
+    if not first or first.end() != header.end():
+        return query
+    body = query[header.end() :]
+    wording = _NAME.sub(" ", _BOUNDARY.split(body, maxsplit=1)[0].casefold())
+    if not (_PAST.search(wording) or _completed_predicate(wording)) or future_date(query):
+        return query
+    return body
 
 
 def split_parts(query: str) -> list[str]:
@@ -70,7 +90,9 @@ def split_parts(query: str) -> list[str]:
     ]
     # "If the service stops, how do I restart it?" has one question.
     # Keep introductory conditions attached rather than counting them as answers.
-    if len(parts) >= 2 and _CONDITION.match(query.strip()):
+    if len(parts) >= 2 and (
+        _CONDITION.match(query.strip()) or question_body(query.strip()) != query.strip()
+    ):
         parts[:2] = [parts[0] + ", " + parts[1]]
     if len(parts) == 2 and parts[1].casefold() in {
         "что делать",

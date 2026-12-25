@@ -13,9 +13,11 @@ from .retrieval_event_intent import (
     _NON_PAST,
     _PAST,
     _completed_predicate,
+    future_date,
+    recorded_outcome,
 )
 from .retrieval_language import _concepts, _words
-from .retrieval_parts import _BOUNDARY, _passage, _source, split_parts
+from .retrieval_parts import _BOUNDARY, _passage, _source, question_body, split_parts
 from .retrieval_policy import (
     _ACTION,
     _EVENT,
@@ -29,7 +31,6 @@ from .retrieval_record_time import record_time
 from .retrieval_references import lookup_keys
 from .retrieval_session_passages import session_passage
 from .retrieval_supporting import _flag, _value
-from .retrieval_time import parse_time
 
 _TOTAL_SECONDS = 22.0
 _EVIDENCE_LIMIT = 7
@@ -60,7 +61,7 @@ _MODIFIER = re.compile(
 
 def _past_clause(part: str) -> bool:
     # A filename, quoted label or attributive participle is not a predicate.
-    wording = _MODIFIER.sub(r"\1 ", _NAME.sub(" ", part))
+    wording = _MODIFIER.sub(r"\1 ", _NAME.sub(" ", question_body(part)))
     if not _EVENT.search(wording):
         return False
     return bool(
@@ -69,6 +70,7 @@ def _past_clause(part: str) -> bool:
         or _PAST_WORK.search(wording)
         or _PAST_RESULT.search(wording)
         or _completed_predicate(wording)
+        or recorded_outcome(part)
     )
 
 
@@ -91,7 +93,7 @@ def retry_intent(request) -> bool:
         and re.search(r"\b(?:after|during|before)\b", text)
         and lookup_keys(text, query=True)
         and not any(p.search(text) for p in (_PRESENT, _FUTURE_REQUEST, _OPERATE, _ACTIVE))
-        and not any(day > datetime.now(timezone.utc).date() for day in getattr(parse_time(text), "dates", ()))
+        and not future_date(text)
     ):
         return True
     if not _EVENT.search(text) or any(
@@ -99,17 +101,17 @@ def retry_intent(request) -> bool:
         for p in (_PRESENT, _FUTURE_REQUEST, _OPERATE, _ACTIVE, _NON_PAST, _INSTRUCTION)
     ):
         return False
-    intent = parse_time(text)
-    if intent and any(day > datetime.now(timezone.utc).date() for day in intent.dates):
+    if future_date(text):
         return False
     # A task identifier in one clause cannot opt a different question into
     # history. An ambiguous split is not permission to treat it as one event.
     parts = split_parts(raw)
     if parts:
         return all(_past_clause(part) for part in parts)
-    if _BOUNDARY.search(raw.strip().rstrip("?;")):
+    body = question_body(raw.strip().rstrip("?;"))
+    if _BOUNDARY.search(body):
         return False
-    return _past_clause(text)
+    return _past_clause(" ".join(body.split()))
 
 
 def _failed(outcome):

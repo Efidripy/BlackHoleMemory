@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 
 from .retrieval_references import references, revisions
+from .retrieval_time import parse_time
 
 # These are requests about a documented decision, not an instruction to
 # operate on today's installation. Keep the two vocabularies independent.
@@ -82,6 +84,26 @@ _ATTRIBUTIVE = re.compile(
     r"(?:[a-z]+ly )?(?:passed|failed|reported|recorded|completed|returned|covered|produced|counted|shipped|received|delivered|purged|finished) "
     r"(?!(?:after|before|during|on|in|at|with|under|for|when|by|because|from|without)\b)(?=[a-z])"
 )
+_PAST_RECOMMENDATION = re.compile(
+    r"^(?:где|что|как|куда|когда) предлагалось (?:[а-я]+ ){0,2}[а-я]+ть(?:ся)?\b"
+)
+_WORK_OUTCOME = re.compile(
+    r"^(?:(?:which|what) (?:[\w-]+ ){1,4}marked (?:the|an?|this|that) |"
+    r"how many (?:[\w-]+ ){1,6}qualified for )\w"
+)
+
+
+def recorded_outcome(part: str) -> bool:
+    """Distinguish a reported recommendation or result from a noun modifier."""
+    wording = _NAME.sub(" ", part)
+    if _PAST_RECOMMENDATION.match(wording):
+        return bool(_CONTEXT.search(wording))
+    return bool(_WORK_OUTCOME.match(wording) and references(part))
+
+
+def future_date(text: str) -> bool:
+    intent = parse_time(text)
+    return bool(intent and any(day > datetime.now(timezone.utc).date() for day in intent.dates))
 
 
 def event_wording(text: str) -> str:
@@ -133,6 +155,13 @@ def _completed_question(text: str, parts: list[str]) -> bool:
         ):
             return False
         if _completed_predicate(wording):
+            completed = True
+        elif recorded_outcome(clause):
+            # A reference in one question cannot date an unrelated question.
+            if len(clauses) > 1 and not all(references(p) for p in clauses):
+                return False
+            if future_date(text):
+                return False
             completed = True
         elif not (_PAST.search(wording) or re.search(r"\bбыл[аои]?\b", wording)):
             return False

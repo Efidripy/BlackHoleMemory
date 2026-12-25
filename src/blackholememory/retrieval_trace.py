@@ -8,6 +8,7 @@ _ALLOWED_CONTOUR_NAMES = frozenset({"local_vector", "global_vector", "exact_iden
 _ALLOWED_CONTOUR_STATUS = frozenset({"completed", "failed", "timed_out", "disabled", "skipped"})
 _RERANK_REASONS = frozenset({
     "ranked", "cache_hit", "empty", "budget_exhausted", "deadline",
+    "review_confirmed", "review_declined", "review_failed",
     "provider_timeout", "provider_error", "cancelled", "disabled", "confident_head",
     "http_error", "transport_error", "invalid_response", "truncated_response", "model_mismatch", "missing_identifier",
 })

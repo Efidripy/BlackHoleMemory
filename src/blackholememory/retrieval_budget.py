@@ -54,6 +54,14 @@ def rerank_deadline_reached() -> bool:
     return run is not None and time.perf_counter() >= run.deadline
 
 
+def review_budget(remaining: float) -> float:
+    """Keep the original verdict if a second opinion would consume the deadline."""
+    run = _CURRENT.get()
+    if run is not None:
+        remaining = min(remaining, run.deadline - time.perf_counter())
+    return max(0.0, min(6.0, remaining - 0.5))
+
+
 def record_cache_access(*, hit: bool) -> None:
     run = _CURRENT.get()
     if run is not None:
