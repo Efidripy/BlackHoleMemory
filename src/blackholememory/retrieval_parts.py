@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 
+from .retrieval_record_time import record_time
+from .temporal_contract import temporal_timestamp
 from .retrieval_language import (
     _GENERIC,
     _PART,
@@ -43,7 +46,8 @@ _APPENDIX = re.compile(
 )
 _EXCLUDED = ("open_temporal_conflict", "possible_conflict", "no_direct_answer")
 _CONDITION = re.compile(
-    rf"^(?:if|when|after|in|for|under|если|когда|после)\b[^,;?]{{2,200}},\s*(?={_QUESTION})", re.I
+    rf"^(?:if|when|after|in|for|under|если|когда|после)\b[^,;?]{{2,200}},\s*(?={_QUESTION})",
+    re.I,
 )
 
 
@@ -54,7 +58,9 @@ def split_parts(query: str) -> list[str]:
     # Keep reported facts attached to the verb ("verify that ...").
     query = re.sub(
         r"(?i)\b((?:убед|убежда|провер|подтверд|выясн)\w+),\s+(?=что\b)|"
-        r"\b(после того|до того|перед тем),\s+(?=как\b)", r"\1\2 ", query
+        r"\b(после того|до того|перед тем),\s+(?=как\b)",
+        r"\1\2 ",
+        query,
     )
     parts = [
         part.strip(" \t\r\n.,?!;")
@@ -198,6 +204,11 @@ _SIZE_VALUE = re.compile(
 )
 _PORT_QUERY = re.compile(r"(?i)\b(?:како[йм]|what|which)\s+(?:порт[уе]?|port)\b")
 _PORT_VALUE = re.compile(r"(?i)\b(?:порт[уе]?|port)\s*(?:[:=]|is|—)?\s*(\d{1,5})\b")
+_LOCATION = re.compile(r"(?i)\b(?:где|where)\b")
+_PLACE = re.compile(
+    r"(?i)(?:\b(?:в|во|на|под|у|in|on|under|at|inside|within|into)\s+\S+"
+    r"|[/\\]\w+|\b(?:folder|directory|каталог\w*|папк\w*)\s+\S+)"
+)
 
 
 def _mixed_ids(terms) -> set[str]:
@@ -257,7 +268,7 @@ def _measurement(part: str, passage: str) -> tuple[int, int] | None:
 
 
 def _coverage(
-    parts: list[str], records: list[dict]
+    parts: list[str], records: list[dict], *, as_of=None
 ) -> list[dict[int, tuple[int, int]]]:
     """One source must support a clause, including what distinguishes it."""
     parts = inherit_metric(parts)
@@ -265,10 +276,22 @@ def _coverage(
     terms = [set(_concepts(_words(part))) for part in parts]
     differences = [[row - other for other in terms if row - other] for row in terms]
     support = []
+    try:
+        now = temporal_timestamp(as_of) if as_of else datetime.now(timezone.utc)
+    except (ValueError, TypeError):
+        return [{} for _ in records[:_WINDOW]]
+    if now is None:
+        return [{} for _ in records[:_WINDOW]]
     for record in records[:_WINDOW]:
         covered = {}
         support.append(covered)
         if _project(record) != _project(records[0]):
+            continue
+        meta = record.get("metadata") or {}
+        if any(
+            layer.get("lifecycle") not in (None, "active") or layer.get("archived_at")
+            for layer in (record, meta)
+        ) or record_time(record, now=now) in ("conflict", "expired", "future"):
             continue
         grade = (record.get("metadata") or {}).get("llm_rerank_score")
         if grade is None:
@@ -304,6 +327,8 @@ def _coverage(
                 if not has_answer_focus(part, sentence) or not assertion_matches(
                     part, sentence
                 ):
+                    continue
+                if _LOCATION.search(part) and "log" in terms[index] and not _PLACE.search(sentence):
                     continue
                 if _SIZE_QUERY.search(part) and (
                     not _SIZE_VALUE.search(sentence)
@@ -435,7 +460,7 @@ def _anchor_positions(parts, records, positions):
 
 
 def rank_parts(query: str, records: list[dict]) -> list[dict]:
-    """Greedily fill two slots by marginal coverage, preserving other projects."""
+    """Reserve one slot per independent clause in addition to the lead."""
     parts = split_parts(query)
     if not parts or len(records) < 3:
         return records
@@ -448,7 +473,7 @@ def rank_parts(query: str, records: list[dict]) -> list[dict]:
     order = slots.copy()
     covered = set(support[0])
     for pos, slot in enumerate(slots):
-        if slot >= 3 or len(covered) == len(parts):
+        if slot > len(parts) or len(covered) == len(parts):
             break
         best = max(order[pos:], key=lambda i: len(support[i].keys() - covered))
         if not support[best].keys() - covered:
@@ -462,12 +487,65 @@ def rank_parts(query: str, records: list[dict]) -> list[dict]:
     return ranked
 
 
-def assess_parts(query: str, memories: list[dict], base: dict) -> dict:
+def supported_tail(query, result, memories):
+    """Recheck a five-record subject miss against exact, in-window assertions."""
+    from .retrieval_corroboration import missing_subjects
+
+    signals = result["signals"]
+    parts = signals.get("parts") or {}
+    if (
+        result.get("reason") != "missing_named_subjects"
+        or parts.get("status") != "complete"
+        or not 5 < max(parts["positions"]) <= 7
+        or any(
+            signals.get(k)
+            for k in ("open_temporal_conflict", "possible_conflict", "time_intent")
+        )
+    ):
+        return False
+    assertions = []
+    for part, ref in zip(split_parts(query), signals["part_evidence"], strict=True):
+        source = _source(memories[ref["position"] - 1])
+        citation = source[ref["start"] : ref["end"]]
+        if missing_subjects(part, [{"content": citation}]):
+            return False
+        assertions.append(citation)
+    return not missing_subjects(query, [{"content": "\n".join(assertions)}])
+
+
+def evidence_window(result: dict, memories: list[dict]) -> dict:
+    """Describe the smallest useful reader prefix. Never alter the API page."""
+    signals = result.get("signals") or {}
+    parts = signals.get("parts")
+    if not parts or result.get("status") == "none":
+        return result
+    available = min(len(memories), 7)
+    positions = parts["positions"]
+    # A passage located by a name is a reason to read further, not proof.
+    # Never label a clause verified from a source outside the visible prefix.
+    located = parts.get("candidate_positions", positions)
+    required = max((p for p in located if p), default=0)
+    if not all(positions):
+        required = max(required, 5 if len(positions) == 2 else 7)
+    size = min(available, 3 if required <= 3 else 5 if required <= 5 else 7)
+    missing = [i for i, pos in enumerate(positions, 1) if not pos or pos > size]
+    conflict = any(
+        signals.get(k) for k in ("open_temporal_conflict", "possible_conflict")
+    )
+    window = {
+        "size": size,
+        "missing_parts": missing,
+        "complete": not missing and not conflict,
+    }
+    return {**result, "signals": {**signals, "evidence_window": window}}
+
+
+def assess_parts(query: str, memories: list[dict], base: dict, *, as_of=None) -> dict:
     """Expose only source positions on this page. Never increase confidence."""
     parts = split_parts(query)
     if not parts:
         return base
-    support = _coverage(parts, memories)
+    support = _coverage(parts, memories, as_of=as_of)
     positions = [
         next((i for i, row in enumerate(support, 1) if part in row), None)
         for part in range(len(parts))

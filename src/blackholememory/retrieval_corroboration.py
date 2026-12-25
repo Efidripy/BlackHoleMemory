@@ -15,7 +15,8 @@ from .retrieval_language import (
 
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _QUESTION = re.compile(
-    r"^\s*(?:how|what|when|where|why|which|who|did|does|do|is|was|were|has|can)\b", re.I
+    r"^\s*(?:how|what|when|where|why|which|who|whose|whom|did|does|do|is|was|were|has|can)\b",
+    re.I,
 )
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
 _COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{1,48})+\b")
@@ -183,6 +184,13 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
         match[0].casefold()
         for match in _NAME.finditer(query)
         if match.span() not in date_words
+        and not (
+            match[0].istitle()
+            and _QUESTION.fullmatch(match[0])
+            and re.search(
+                r"(?:^|[;?!,]|\b(?:and|or))\s*$", query[: match.start()], re.I
+            )
+        )
         and (
             russian
             or query[: match.start()].rstrip().rstrip('"«“').rstrip()[-1:]

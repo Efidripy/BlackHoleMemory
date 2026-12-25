@@ -29,7 +29,7 @@ def source_positions(hits: Iterable[Mapping[str, Any]]) -> dict[str, int]:
 
 def rank_receipt(page: list[dict], stages: dict, batches: dict) -> list[dict]:
     """Only numeric ranks for the records actually on this page, no query text."""
-    clauses = [source_positions(rows) for rows in list(batches.values())[:2]]
+    clauses = [source_positions(rows) for rows in list(batches.values())[:6]]
     receipt = []
     for item in page[:200]:
         key = (item.get("metadata") or {}).get("source_id") or item.get("source_id") or item.get("id")
@@ -56,7 +56,7 @@ def _rank_stage(trace: Mapping[str, Any] | None, count: int) -> dict | None:
             return None
         safe.append({
             **{name: rank(row.get(name)) for name in _RANK_STAGES},
-            "clauses": [rank(n) for n in row["clauses"][:2]],
+            "clauses": [rank(n) for n in row["clauses"][:6]],
         })
     return {"name": "source_ranks", "rows": safe}
 
@@ -83,12 +83,14 @@ def _clause_stage(trace):
     if not isinstance(results, list):
         return None
     searches = []
-    for item in results[:2]:
+    for item in results[:7]:
         if not isinstance(item, Mapping):
             continue
         part, status = item.get("part"), item.get("status")
         if type(part) is int and 1 <= part <= 6 and isinstance(status, str) and status in _ALLOWED_CONTOUR_STATUS:
             searches.append({"part": part, "status": status, "count": _bounded_count(item.get("count"), maximum=8)})
+            if item.get("offset") == 8 and type(item.get("accepted")) is bool:
+                searches[-1].update(offset=8, accepted=item["accepted"])
     return {"name": "clause_searches", "results": searches} if searches else None
 
 

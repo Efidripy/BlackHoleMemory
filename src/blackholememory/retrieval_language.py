@@ -21,6 +21,7 @@ _NOUN_ENDINGS = {
 # English forms and explicit Russian verbs are complete words. The first
 # English word names a concept; repetitions and translations get one vote.
 _FAMILIES = (
+    ("use uses used using", "", "использует используют используется используются использовал использовали"),
     ("log logs logging logfile logfiles", "журнал лог логирование", ""),
     ("error errors", "ошибка", "ошибок"),
     ("failure failures outage outages", "сбой отказ авария неудача", ""),
@@ -374,6 +375,7 @@ _STOP = set(
     "в и а но или во из к у для от со с о об через это после до перед такое его ее".split()
 )
 _GENERIC = {
+    "use",
     "api",
     "bhm",
     "mcp",

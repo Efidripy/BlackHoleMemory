@@ -1,0 +1,96 @@
+"""Conservative case agreement for Russian display names in prose."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+
+from .retrieval_parts import _passage, _project
+from .retrieval_record_time import record_time
+from .retrieval_supporting import _valid_grade
+
+_NAME = re.compile(
+    r'(?:«([А-ЯЁ][а-яё]{3,31})»|“([А-ЯЁ][а-яё]{3,31})”|"([А-ЯЁ][а-яё]{3,31})")'
+)
+_CAPITAL = re.compile(r"(?<![\w.-])[А-ЯЁ][а-яё]{3,31}(?![\w-]|\.\w)")
+_EXACT = re.compile(
+    r"(?i)\b(?:дословно|буквально|идентификатор\w*|точн\w+ написани\w*|"
+    r"имя файла|название поля|строк[ау] кода|literal|verbatim|identifier)\b"
+)
+_GOVERNOR = re.compile(
+    r"(?i)\b(?:у|из|от|для|до|после|без|в|во|к|на|по|при|о|об|с|со|над|под|между|"
+    r"внутри|около|вместо|через|перед)\s*$"
+)
+
+
+def _forms(name: str) -> set[str]:
+    """Inflect a source name in the nominative, without arbitrary stemming."""
+    for ending, variants in (
+        ("ская", "ской скую"),
+        ("ский", "ского ском скому ским"),
+        ("ый", "ого ом ому ым"),
+        ("ой", "ого ом ому ым"),
+        ("ая", "ой ую"),
+        ("ое", "ого ом ому ым"),
+        ("ия", "ии ию ией"),
+        ("ья", "ьи ью ьей"),
+        ("ь", "я ю е ем и ью"),
+        ("й", "я ю е ем"),
+        ("а", "ы и е у ой"),
+        ("я", "и е ю ей"),
+        ("о", "а е у ом"),
+        ("е", "я ю ем"),
+        ("ы", "ов ам ами ах"),
+        ("и", "ей ям ями ях ам ами ах"),
+    ):
+        if name.endswith(ending):
+            root = name.removesuffix(ending)
+            return (
+                {root + suffix for suffix in variants.split()}
+                if len(root) >= 3
+                else set()
+            )
+    if name[-1] in "бвгджзклмнпрстфхцчшщ":
+        return {name + suffix for suffix in ("а", "у", "е", "ом", "ем")}
+    return set()
+
+
+def display_name_query(query: str, rows: list[dict]) -> str:
+    """Resolve unambiguous quoted names for matching only, never for output."""
+    if not rows or len(query) > 512 or not _NAME.search(query) or _EXACT.search(query):
+        return query
+    requested = {m[m.lastindex] for m in _NAME.finditer(query)}
+    if len(requested) > 6:
+        return query
+    now = datetime.now(timezone.utc)
+    alternatives = {name: set() for name in requested}
+    for row in rows[:80]:
+        if _project(row) != _project(rows[0]) or not _valid_grade(row):
+            continue
+        meta = row.get("metadata") or {}
+        if any(
+            layer.get("lifecycle") not in (None, "active") or layer.get("archived_at")
+            for layer in (row, meta)
+        ) or record_time(row, now=now) in ("future", "expired", "conflict"):
+            continue
+        body = _passage(row)[:6000]
+        title = str(row.get("title") or meta.get("raw_title") or "")[:400]
+        # A plain common noun alone is not a named object. Require quotation
+        # marks in a fact or the same capitalized name in title and body.
+        names = {m[m.lastindex] for m in _NAME.finditer(body)}
+        names.update(set(_CAPITAL.findall(title)) & set(_CAPITAL.findall(body)))
+        for candidate in names:
+            for name in requested:
+                if candidate == name or name in _forms(candidate):
+                    alternatives[name].add(candidate)
+    resolved = {}
+    for match in _NAME.finditer(query):
+        name = match[match.lastindex]
+        forms = alternatives[name]
+        if len(forms) != 1 or not _GOVERNOR.search(query[: match.start()]):
+            resolved[name] = name
+        else:
+            resolved.setdefault(name, next(iter(forms)))
+    if len(set(resolved.values())) != len(requested):
+        return query
+    return _NAME.sub(lambda m: m[0][0] + resolved[m[m.lastindex]] + m[0][-1], query)

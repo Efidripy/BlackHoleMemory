@@ -7,39 +7,69 @@ import re
 import time
 from datetime import datetime, timezone
 
-from .retrieval_evidence import strip_questions
+from .retrieval_event_intent import (
+    _INSTRUCTION,
+    _NAME,
+    _NON_PAST,
+    _PAST,
+    _completed_predicate,
+)
+from .retrieval_language import _concepts, _words
+from .retrieval_parts import _BOUNDARY, _passage, _source, split_parts
 from .retrieval_policy import (
     _ACTION,
     _EVENT,
     _FUTURE_REQUEST,
     _PAST_RESULT,
-    _PAST_VERB,
     _PRESENT,
-    _PRESENT_ACTION,
     evaluate,
     explicit_scope,
 )
 from .retrieval_record_time import record_time
 from .retrieval_references import lookup_keys
 from .retrieval_session_passages import session_passage
+from .retrieval_supporting import _flag, _value
+from .retrieval_time import parse_time
 
 _TOTAL_SECONDS = 22.0
+_EVIDENCE_LIMIT = 7
 _OPERATE = re.compile(
     r"\b(?:how to|how (?:can|do|should) (?:we|i)|can (?:you|i|we)|please|"
     r"should|would|will|live status|still|today|как (?:мне |нам |можно )?[а-я]+ть(?:ся)?|"
-    r"установи\w*|настроить|покажи|запусти|будет|будут|следует|предстоит|стоит ли|"
+    r"установи(?:ть|те)?|настроить|покажи|запусти|буд(?:ет|ут|ем|у|ете)|следует|предстоит|стоит ли|"
     r"состояни[ея]|по-прежнему|последн\w*|действует ли)\b"
 )
-_WORK = re.compile(
-    r"\b(?:после|при (?:сверке|проверке|инвентаризации)|по итогам|after|during|"
-    r"specified|preserved|observed|adopted|documented|recorded)\b"
-)
 _ACTIVE = re.compile(
-    r"\b(?:is|are|can|do|does|статус|работает|используется|показывает|"
-    r"возвращает|действует|остается|делать|проверить|устанавливать|"
-    r"доступ(?:ен|на|но|ны)|qualif(?:y|ies))\b"
+    r"\b(?:статус|существует|хранится|хранятся|применяется|запускается|"
+    r"делать|проверить|устанавливать|есть|на данный момент|до сих пор|"
+    r"планиру\w+|в дальнейшем|в будущем|следующ\w+|future|next|planned|"
+    r"status|presently|as of now|runs|works|uses|supports|owns|happens|"
+    r"отвечает|леж(?:ит|ат)|наход(?:ит|ят)ся|висит|содержит)\b"
 )
-_TASK = re.compile(r"(?:[a-z]{2,12}-\d+(?:\.\d+)*[a-z]?|[a-z]\d+(?:\.\d+)+)")
+_PAST_WORK = re.compile(
+    r"\b(?:(?:[а-я]{2,}(?:ивал|ывал|ировал|дил)|запускал|хранил|замерил|измерил|сверил|"
+    r"развернул|обновил|собрал|проверил|протестировал|сохранил)[аои]?(?:ся|сь)?|"
+    r"succeeded|broke|crashed|timed out|recovered|protected|preserved|observed|"
+    r"adopted|documented|specified)\b"
+)
+_MODIFIER = re.compile(
+    r"\b(which|what|how many|the|of|about|for|all|any) (?:[a-z]+ly )?[a-z]+ed "
+    r"(?!(?:after|before|during|on|in|at|with|under|for|when|by|because|from|without)\b)(?=[a-z])"
+)
+
+
+def _past_clause(part: str) -> bool:
+    # A filename, quoted label or attributive participle is not a predicate.
+    wording = _MODIFIER.sub(r"\1 ", _NAME.sub(" ", part))
+    if not _EVENT.search(wording):
+        return False
+    return bool(
+        _ACTION.search(wording)
+        or _PAST.search(wording)
+        or _PAST_WORK.search(wording)
+        or _PAST_RESULT.search(wording)
+        or _completed_predicate(wording)
+    )
 
 
 def retry_intent(request) -> bool:
@@ -51,17 +81,24 @@ def retry_intent(request) -> bool:
         or len(request.query) > 512
     ):
         return False
-    text = " ".join(request.query.casefold().replace("ё", "е").split())
+    raw = request.query.casefold().replace("ё", "е")
+    text = " ".join(raw.split())
     if not _EVENT.search(text) or any(
-        p.search(text) for p in (_PRESENT, _FUTURE_REQUEST, _OPERATE, _ACTIVE)
+        p.search(text)
+        for p in (_PRESENT, _FUTURE_REQUEST, _OPERATE, _ACTIVE, _NON_PAST, _INSTRUCTION)
     ):
         return False
-    past = any(p.search(text) for p in (_ACTION, _PAST_RESULT, _PAST_VERB))
-    task = any(_TASK.fullmatch(k) for k in lookup_keys(text, query=True))
-    return bool(
-        (task and past)
-        or (_WORK.search(text) and (past or task and not _PRESENT_ACTION.search(text)))
-    )
+    intent = parse_time(text)
+    if intent and any(day > datetime.now(timezone.utc).date() for day in intent.dates):
+        return False
+    # A task identifier in one clause cannot opt a different question into
+    # history. An ambiguous split is not permission to treat it as one event.
+    parts = split_parts(raw)
+    if parts:
+        return all(_past_clause(part) for part in parts)
+    if _BOUNDARY.search(raw.strip().rstrip("?;")):
+        return False
+    return _past_clause(text)
 
 
 def _failed(outcome):
@@ -71,81 +108,116 @@ def _failed(outcome):
     )
 
 
-def _support(query, records, now):
+def _safe_page(records, project, now):
+    return all(
+        row.get("project") == project
+        and (row.get("metadata") or {}).get("project", project) == project
+        and record_time(row, now=now) not in ("future", "expired", "conflict")
+        for row in records
+    )
+
+
+def _part_spans(records, result):
+    """Only citations visible in the bounded reader can support a retry."""
+    for proof in result["signals"].get("part_evidence", []):
+        pos = proof["position"]
+        if not 1 <= pos <= min(len(records), _EVIDENCE_LIMIT):
+            continue
+        row = records[pos - 1]
+        if not _flag(row, "reviewed_relevance"):
+            yield proof["part"], _source(row)[proof["start"] : proof["end"]]
+
+
+def _support(query, records, result):
     keys = set(lookup_keys(query, query=True))
     matched, spans, grade = set(), 0, 0
     for row in records[:3]:
-        meta = row.get("metadata") or {}
-        score = meta.get("llm_rerank_score")
+        score = _value(row, "llm_rerank_score")
         if (
-            meta.get("no_direct_answer")
-            or meta.get("reviewed_relevance")
-            or record_time(row, now=now) in ("future", "expired", "conflict")
+            _flag(row, "reviewed_relevance")
             or score is not None
             and (type(score) not in (int, float) or not 4 < score <= 10)
         ):
             continue
-        body = strip_questions(row.get("content") or row.get("memory") or "")
+        body = _passage(row)
+        if not body:
+            continue
         found = keys.intersection(lookup_keys(body))
         if keys and not found:
             continue
         matched.update(found)
         spans += int(bool(session_passage(query, row)))
         grade = max(grade, score or 0)
+    # A longer page can supply missing subjects, but only through the actual
+    # clause citations. Never import incidental mentions or grades from its tail.
+    if keys - matched:
+        for _, span in _part_spans(records, result):
+            matched.update(keys.intersection(lookup_keys(span)))
     return matched, spans, grade
 
 
-def _improved(query, before, after, first, second, now):
+def _gained_parts(query, after, first, second):
+    """Keep every supported clause and require new information in a cited span."""
+    original = first["signals"]["parts"]["positions"]
+    previous = {
+        i for i, pos in enumerate(original, 1) if pos and pos <= _EVIDENCE_LIMIT
+    }
+    parts = split_parts(query)
+    supported = set()
+    for i, span in _part_spans(after, second):
+        # A heading such as "Beacon logs" does not answer "where were Beacon
+        # logs stored?" even when the ordinary matcher accepts the overlap.
+        if _concepts(_words(span)).keys() - _concepts(_words(parts[i - 1])).keys():
+            supported.add(i)
+    return previous < supported
+
+
+def _improved(query, baseline, after, first, second):
     if second.get("status") not in ("weak", "confident"):
         return False
-    old, spans, grade = _support(query, before, now)
-    new, more, score = _support(query, after, now)
+    old, spans, _ = baseline
+    new, more, score = _support(query, after, second)
     keys = set(lookup_keys(query, query=True))
     if not old <= new or (keys and not new):
         return False
     if first["reason"] == "missing_named_subjects" and not keys <= new:
         return False
 
-    def covered(result):
-        parts = (result.get("signals") or {}).get("parts") or {}
-        return {i for i, pos in enumerate(parts.get("positions", [])) if pos}
-
-    if not covered(first) <= covered(second):
-        return False
-    if not (
-        score >= 7
-        or (new and (more or second.get("signals", {}).get("local_evidence")))
-    ):
-        return False
+    if first["signals"].get("parts"):
+        return _gained_parts(query, after, first, second)
+    local = second["signals"].get("local_evidence")
     return (
-        old < new
-        or covered(first) < covered(second)
-        or first["status"] == "none"
-        or (more > spans and score > grade)
-        or score >= grade + 2
+        more > spans
+        or bool(local and not first["signals"].get("local_evidence"))
+        or (old < new and score >= 7)
     )
 
 
 async def search_with_history(deps, request, project, kwargs, started):
     primary = await deps.federated_search(request.query, project, **kwargs)
-    if not retry_intent(request) or _failed(primary):
+    if not project or project == "*" or not retry_intent(request) or _failed(primary):
         return primary, None
     hits, _ = primary
     before = [deps.serialize_vector_hit(row) for row in hits]
     now = datetime.now(timezone.utc)
+    if not _safe_page(before, project, now):
+        return primary, None
     first = evaluate(request, before)
-    if first["status"] == "confident" or any(
-        record_time(row, now=now) == "conflict" for row in before
+    parts = first["signals"].get("parts")
+    if first["status"] == "confident" or (
+        parts
+        and parts["status"] == "complete"
+        and max(parts["positions"]) <= _EVIDENCE_LIMIT
     ):
         return primary, None
-    keys, spans, grade = _support(request.query, before, now)
+    baseline = _support(request.query, before, first)
+    keys, spans, grade = baseline
     wanted = set(lookup_keys(request.query, query=True))
     if (
         first["status"] != "none"
         and wanted <= keys
-        and (spans or grade >= 8)
-        and (first.get("signals", {}).get("parts") or {}).get("status")
-        not in ("partial", "unsupported")
+        and (spans or first["signals"].get("local_evidence") or (wanted and grade >= 8))
+        and not parts
     ):
         return primary, None
     attempt = time.perf_counter()
@@ -166,19 +238,12 @@ async def search_with_history(deps, request, project, kwargs, started):
             after = [deps.serialize_vector_hit(row) for row in hits]
             if _failed(candidate):
                 status = "degraded"
-            elif (
-                after
-                and all(row.get("project") == project for row in after)
-                and not any(
-                    record_time(row, now=now) in ("conflict", "expired", "future")
-                    for row in after
-                )
-            ):
+            elif after and _safe_page(after, project, now):
                 extended = request.model_copy(
                     update={"history_scope": "all", "include_historical": True}
                 )
                 if _improved(
-                    request.query, before, after, first, evaluate(extended, after), now
+                    request.query, baseline, after, first, evaluate(extended, after)
                 ):
                     primary, status = candidate, "selected"
     except TimeoutError:

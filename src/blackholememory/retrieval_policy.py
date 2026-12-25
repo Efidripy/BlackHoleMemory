@@ -10,6 +10,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .retrieval_scope import resolve_history_scope
+from .retrieval_inflection import display_name_query
+from .retrieval_clause_retry import (
+    bounded_additions,
+    extend_batch,
+    retry_target,
+    supporting_rows,
+)
 from .retrieval_clause_sources import (
     clause_queries,
     protect_pair,
@@ -29,6 +36,8 @@ from .retrieval_time import assess_time, rank_temporal
 from .retrieval_parts import (
     _project,
     assess_parts,
+    evidence_window,
+    supported_tail,
     rank_parts,
     split_parts,
     release_size,
@@ -104,7 +113,8 @@ _EVENT_FRAME = re.compile(
     r"в релизе|к выпуску|впервые|на момент|during|upon release)\b"
 )
 _PAST_VERB = re.compile(
-    r"\b(?:[а-я]{3,}(?:ал|ил|ял|ел|нул)(?:[ио](?:сь)?|[аи]сь|ся)|"
+    r"\b(?!(?:модели|детали|панели|недели|каналы|профили|правило|начало)\b)"
+    r"(?:[а-я]{3,}(?:ал|ил|ял|ел|нул)(?:[ио](?:сь)?|[аи]сь|ся)|"
     r"(?:реагировал|поддерживал|обрабатывал|менял|показывал|сохранял|разрешал|"
     r"выполнял|переносил|возвращал|фиксировал|включал|занимал|сообщал|проверял|"
     r"содержал|застревал|запускал|отклонял|распространял|восстанавливал)(?:[аои])?(?:ся|сь)?|"
@@ -169,6 +179,8 @@ def _past_event(text: str, parts: list[str], anchored: bool) -> bool:
     def past(part: str) -> bool:
         # "What is the reported value?" asks for current state. A past
         # participle by itself cannot change the search scope.
+        if re.search(r"\b(?:доступ(?:ны|на|ен|но)|хранятся|лежит|лежат|находятся|работает)\b", part):
+            return False
         if re.search(r"\b(?:is|are|does|do|can)\b", part) and not re.search(
             r"\b(?:did|was|were)\b", part
         ):
@@ -199,6 +211,15 @@ def historical_question(query: str) -> bool:
     if not query or len(query) > 1024:
         return False
     text = " ".join(query.casefold().replace("ё", "е").split())
+    # A relative clause can identify the object of a present-day lookup.
+    # Its past verb must not widen the scope of the main request.
+    if re.search(
+        r"^(?:где|какие|что|как)\b[^,;?!]{0,90}\b(?:есть|находится|находятся|"
+        r"лежат|лежит|хранятся|хранится|доступны)\b[^,;?!]*,\s*котор\w+\b|"
+        r"^(?:where|what|which) (?:is|are)\b[^;?!]{1,100}\b(?:that|which|we)\b",
+        text,
+    ):
+        return False
     # A past-tense subordinate clause often describes the setup of a current
     # problem. Do not let it switch every other clause to session history.
     if (
@@ -296,9 +317,28 @@ def plan_scope(request: Any):
 
 
 def evaluate(request: Any, memories: list[dict]) -> dict:
+    result = _evaluate(request, memories)
+    if (
+        result.get("reason") == "missing_named_subjects"
+        and not getattr(request, "projects", None)
+        and hasattr(request, "model_copy")
+    ):
+        phrasing = display_name_query(request.query, memories[:5])
+        if phrasing != request.query:
+            alternative = _evaluate(request.model_copy(update={"query": phrasing}), memories)
+            if alternative["status"] in ("weak", "confident"):
+                result = {**alternative, "status": "weak", "reason": "inflected_display_name"}
+    if not getattr(request, "projects", None) and supported_tail(
+        request.query, result, memories
+    ):
+        result = {**result, "status": "weak", "reason": "verified_clause_sources"}
+    return evidence_window(result, memories)
+
+
+def _evaluate(request: Any, memories: list[dict]) -> dict:
     base = assess_time(request, memories)
     base = supporting_answer(request.query, memories, base)
-    result = assess_parts(request.query, memories, base)
+    result = assess_parts(request.query, memories, base, as_of=getattr(request, "as_of", None))
     signals = result.get("signals") or {}
     parts = signals.get("parts") or {}
     if (
@@ -471,7 +511,7 @@ async def complement(query, project, hits, filters, search, started):
 async def lookup_parts(
     query, project, hits, filters, search, started, *, diagnostics=None
 ):
-    """Look up at most two missing clauses, never widening a caller filter.
+    """Look up each missing clause, never widening a caller filter.
 
     The sub-searches are local to the same project and skip optional reranking
     and expansion. Only additions that support a missing clause can enter the
@@ -480,12 +520,14 @@ async def lookup_parts(
     parts = split_parts(query)
     if not parts:
         return {}
-    coverage = assess_parts(query, rank_parts(query, hits)[:3], {})["signals"]["parts"]
+    coverage = assess_parts(query, rank_parts(query, hits)[: len(parts) + 1], {})[
+        "signals"
+    ]["parts"]
     missing = [
         part
         for part, position in zip(parts, coverage["positions"], strict=True)
         if position is None and len(part.split()) >= 2
-    ][:2]
+    ]
     budget = min(_CLAUSE_BUDGET, 9.0 - (time.perf_counter() - started))
     if not missing or budget <= 0:
         if diagnostics is not None:
@@ -496,41 +538,62 @@ async def lookup_parts(
 
     searches = clause_queries(parts)
 
-    async def lookup(part):
+    deadline = time.perf_counter() + budget
+    active = asyncio.Semaphore(3)
+
+    async def lookup(part, offset):
         try:
             result = await search(
                 searches[part],
                 project,
                 limit=8,
-                offset=0,
+                offset=offset,
                 **filters,
                 include_graph_expansion=False,
                 include_global=False,
                 include_rerank=False,
             )
-            rows, _ = result
-            return rank_clause(searches[part], project, rows), "completed"
+            rows, total = result
+            return rank_clause(searches[part], project, rows), "completed", total
         except TimeoutError:
-            return [], "timed_out"
+            return [], "timed_out", 0
         except Exception as exc:
             _LOG.warning("Optional clause search failed (%s)", type(exc).__name__)
-            return [], "failed"
+            return [], "failed", 0
 
-    async def bounded(part):
+    async def bounded(part, offset=0):
         try:
-            async with asyncio.timeout(budget):
-                return await lookup(part)
+            async with asyncio.timeout(max(0, deadline - time.perf_counter())), active:
+                if time.perf_counter() >= deadline:
+                    return [], "skipped", 0
+                return await lookup(part, offset)
         except TimeoutError:
-            return [], "timed_out"
+            return [], "timed_out", 0
 
     # A slow second clause must not erase the first completed batch.
-    batches = await asyncio.gather(*(bounded(part) for part in missing))
+    results = await asyncio.gather(*(bounded(part) for part in missing))
+    batches = {part: rows for part, (rows, _, _) in zip(missing, results, strict=True)}
     if diagnostics is not None:
         diagnostics.extend(
             {"part": parts.index(part) + 1, "status": status, "count": len(rows)}
-            for part, (rows, status) in zip(missing, batches, strict=True)
+            for part, (rows, status, _) in zip(missing, results, strict=True)
         )
-    return {part: rows for part, (rows, _) in zip(missing, batches, strict=True)}
+    target = retry_target(parts, missing, results, project, coverage["covered"] > 0)
+    if target and deadline - time.perf_counter() >= 0.1:
+        page, status, _ = await bounded(target, 8)
+        first = batches[target]
+        batches[target] = extend_batch(parts, target, project, first, page, hits)
+        if diagnostics is not None:
+            diagnostics.append(
+                dict(
+                    part=parts.index(target) + 1,
+                    status=status,
+                    count=len(page),
+                    offset=8,
+                    accepted=batches[target] is not first,
+                )
+            )
+    return batches
 
 
 def _unscored(hit):
@@ -601,16 +664,22 @@ def review_pool(query, project, hits, batches):
     chosen = {}
     priorities = {}
     now = datetime.now(timezone.utc)
-    for side, part in enumerate([p for p in split_parts(query) if p in batches][:2]):
+    parts = split_parts(query)
+    for side, part in enumerate(p for p in parts if p in batches):
         count = 0
-        for index, row in enumerate(batches.get(part, [])[:8]):
+        batch = batches[part][:8]
+        verified = {id(r) for r in supporting_rows(parts, part, batch, project)}
+        for index, row in sorted(
+            enumerate(batch), key=lambda pair: id(pair[1]) not in verified
+        ):
             identity = key(row)
             if (
                 not identity
                 or identity in chosen
                 or not usable(row, project, now)
                 or not (
-                    clause_candidate(part, row, index, project)
+                    id(row) in verified
+                    or clause_candidate(part, row, index, project)
                     or reference_candidate(part, row)
                 )
             ):
@@ -649,7 +718,7 @@ def merge_parts(query, project, hits, batches):
     if not batches:
         return ordered
     parts = split_parts(query)
-    coverage = assess_parts(query, ordered[:3], {})["signals"]["parts"]
+    coverage = assess_parts(query, ordered[: len(parts) + 1], {})["signals"]["parts"]
     missing = [
         part
         for part, position in zip(parts, coverage["positions"], strict=True)
@@ -700,20 +769,19 @@ def merge_parts(query, project, hits, batches):
             existing[key] = clean
         if candidate is not None:
             alternatives.append(candidate)
+    extra = bounded_additions(parts, extra)
     if not ordered:
         # A subquery's first hit is not a full-query leader. With no primary
         # results, admit only independently supported clauses, never raw context.
         proof = assess_parts(query, extra, {})["signals"]["parts"]
         supported = {pos for pos in proof["positions"] if pos}
         return [row for pos, row in enumerate(extra, 1) if pos in supported]
-    # Keep one occurrence of every original record, retaining only additions
-    # that the clause matcher actually promoted into the first three slots.
-    # The coverage window holds 24 records. Inspect all eight hits per
-    # subquery before pruning, even when shorter context lists filled up.
+    # Reserve room for the original lead within the 24-row evidence budget.
     prefix = min(12, 24 - len(extra))
     candidates = rank_parts(query, [*ordered[:prefix], *extra])
-    # A short original page alone does not qualify an unrelated addition.
-    confirmed = assess_parts(query, candidates[:3], {})["signals"]["parts"]
+    confirmed = assess_parts(query, candidates[: len(parts) + 1], {})["signals"][
+        "parts"
+    ]
     promoted = {id(candidates[pos - 1]) for pos in confirmed["positions"] if pos}
     inserted = [hit for hit in extra if id(hit) in promoted]
     ranked = (

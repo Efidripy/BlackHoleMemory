@@ -266,7 +266,7 @@ def reserve_candidates(query: str, project: str, rows: list[dict]) -> list[dict]
     parts = split_parts(query)
     if not parts or len(rows) < 4 or _flag(rows[0], "reviewed_relevance"):
         return rows
-    leaders = _leaders(parts[:2], project, rows)
+    leaders = _leaders(parts, project, rows)
     # Keep the existing lead, interleave up to two options per part.
     picks = [0]
     for depth in (0, 1):

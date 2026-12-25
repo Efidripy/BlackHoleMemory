@@ -105,7 +105,7 @@ def apply_abstain(response: dict, request: Any) -> dict:
     signals = answerability.get("signals") or {}
     parts = signals.get("parts")
     visible = dict(signals)
-    for key in ("part_evidence", "local_evidence", "supporting_candidate_rank"):
+    for key in ("part_evidence", "local_evidence", "supporting_candidate_rank", "evidence_window"):
         visible.pop(key, None)
     if isinstance(parts, Mapping) and type(parts.get("total")) is int and 1 <= parts["total"] <= 6:
         total = parts["total"]

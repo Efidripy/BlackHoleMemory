@@ -929,10 +929,12 @@ async def federated_search(
         )
     # No permutation of the eligible pool can supply an absent identifier.
     # A compound request can still obtain it through a separate clause lookup.
+    from .retrieval_inflection import display_name_query
+
     absent = (
         include_rerank and not temporal_filter_requested and not lesson
         and 0 < len(filtered) <= 200 and not split_parts(query)
-        and missing_identifiers(query, filtered)
+        and missing_identifiers(display_name_query(query, filtered), filtered)
     )
     # Titles are display data. Feeding them into ranking changes the lexical order.
     titles = {}
