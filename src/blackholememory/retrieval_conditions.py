@@ -23,6 +23,23 @@ _NAME = re.compile(r"(?<![\w.-])[A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,}){1,5}(?![\
 _MODEL = re.compile(
     r"(?<![\w.-])([A-Z][a-z]{2,})[ \t]+([A-Z]{1,4}\d{0,4}[A-Z]?)(?![\w-]|\.\w)"
 )
+_FAMILY_PREFIX = re.compile(
+    r"(?<![\w.-])(?:the\s+)?"
+    r"(?P<name>[A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,}){0,3})\s+family\b"
+)
+_FAMILY_OF = re.compile(
+    r"\bfamily\s+of\s+(?P<name>[A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,}){0,3})\b"
+)
+_FAMILY_RU = re.compile(
+    r"(?<![\w-])(?:сем(?:ья|ейств\w*)\s+(?P<prefix>[А-ЯЁ][а-яё]{2,}(?:\s+[А-ЯЁ][а-яё]{2,}){0,3})"
+    r"|(?P<suffix>[А-ЯЁ][а-яё]{2,}(?:\s+[А-ЯЁ][а-яё]{2,}){0,3})\s+сем(?:ья|ейств\w*))\b"
+)
+_HOUSE_RU = re.compile(
+    r"\bдом(?:а|у|ом|е)?\s+(?P<name>[А-ЯЁ][а-яё]{2,})\b"
+)
+_HOUSE_OF_EN = re.compile(
+    r"\b(?:house|House)\s+of\s+(?P<name>[A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,}){0,2})\b"
+)
 _PLACE = re.compile(
     r"\b(?:порт|станци[яию]|пристан[ьи]|деревн[яюе]|город[а-е]?|аэропорт[ае]?|"
     r"пос[её]л(?:ок|ке)|маяк[ае]?|озер[оае]|рек[аеу]|остров[ае]?|"
@@ -59,6 +76,10 @@ _AXES = (
         r"evening|вечерн\w*|вечером",
     ),
     (r"upper|верхн\w*", r"lower|нижн\w*"),
+    (
+        r"inner|inside|interior|internal|внутренн\w*|внутри",
+        r"outer|outside|exterior|external|внешн\w*|снаружи",
+    ),
     (r"youth|junior|children['’]?s?|детск\w*|юношеск\w*", r"adult[s]?|взросл\w*"),
     (r"public|публичн\w*", r"private|приватн\w*|частн\w*", r"shared|общедоступн\w*"),
     (
@@ -143,6 +164,18 @@ def _word_match(word, words):
     return any(w[:3] == word[:3] and _case_pair(word, w) for w in words)
 
 
+def _families(text):
+    """Return explicit family labels so evidence cannot cross product families."""
+    for pattern in (_FAMILY_PREFIX, _FAMILY_OF):
+        for match in pattern.finditer(text):
+            yield _normal(match.group("name"))
+    for match in _FAMILY_RU.finditer(text):
+        yield _normal(match.group("prefix") or match.group("suffix"))
+    for pattern in (_HOUSE_RU, _HOUSE_OF_EN):
+        for match in pattern.finditer(text):
+            yield _normal(match.group("name"))
+
+
 def _identity(query, body, text):
     for name in _names(query):
         if " ".join(name) in text:
@@ -154,6 +187,12 @@ def _identity(query, body, text):
         variants = {v for f, v in _MODEL.findall(body) if f == family}
         if variants and code not in variants:
             return "model"
+    asked_families = set(_families(query))
+    observed_families = set(_families(body))
+    if asked_families and observed_families and asked_families.isdisjoint(
+        observed_families
+    ):
+        return "family"
     places = _PLACE.findall(body)
     for name in _PLACE.findall(query):
         if any(other[:2] == name[:2] for other in places) and not _word_match(

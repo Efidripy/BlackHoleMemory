@@ -119,6 +119,24 @@ def test_documented_work(query):
 
 
 @pytest.mark.parametrize(
+    "query",
+    [
+        "Was the south tunnel on the Wisprail walk open to hikers during the 2020 festival?",
+        "Which subsystem was removed from Kilnbook in 2020 and which release brought it back in 2023?",
+        "Who edited Quarry Songs when it launched in 2008 and who took over in 2012?",
+        "Какой формат снимков «Резец» перестал поддерживать в 2022 году и когда его вернули?",
+    ],
+)
+def test_calendar_event_questions_retry_history_without_widening_current_requests(query):
+    assert retry.retry_intent(Request(query=query))
+
+
+@pytest.mark.parametrize("query", ["What is the current state after 2020?", "Which release will ship in 2027?"])
+def test_calendar_event_history_retry_rejects_current_and_future_requests(query):
+    assert not retry.retry_intent(Request(query=query))
+
+
+@pytest.mark.parametrize(
     "intro", ["At the time of", "At the close of", "At the end of", "During", "In"]
 )
 def test_time_header_stays_with_its_question(intro):

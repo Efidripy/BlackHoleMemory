@@ -88,7 +88,7 @@ _EVENT = re.compile(
 )
 _ACTION = re.compile(
     r"\b(?:решили|сделали|вынесли|заменили|добавили|меняли|переименовали|изменил\w*|выбрали|"
-    r"отказались|перешли|ввели|исправили|объединили|реализовали|закрепили|утвердили|"
+    r"отказались|перестал\w*|вернул\w*|перешли|ввели|исправили|объединили|реализовали|закрепили|утвердили|"
     r"был[аои]?|работал[аои]?|использовал\w*|сохранили|потребовал\w*|понадобил\w*|"
     r"проверял\w*|устранили|выпустили|оставили|выяснили|отличал\w*|поменял\w*|"
     r"перенесли|договорились|пришлось|остал\w*|произошл\w*|показал[аои]?|приняли|"
@@ -101,7 +101,8 @@ _ACTION = re.compile(
     r"добились|достигли|закончился|закончил[аои]сь|завершился|завершил[аои]сь|"
     r"предпочли|отклонили|разделили|обосновали|"
     r"was|were|did|decided|replaced|changed|switched|added|fixed|migrated|introduced|"
-    r"caused|drove|prompted|motivated|chose|led to|resulted in|triggered|resolved|achieved)\b"
+    r"removed|edited|launched|sold|returned|reinstated|dropped|"
+    r"brought(?:\s+\w+){0,2}\s+back|caused|drove|prompted|motivated|chose|led to|resulted in|triggered|resolved|achieved)\b"
 )
 _PRESENT = re.compile(
     r"\b(?:сейчас|сегодня|теперь|текущ\w+|актуальн\w+|currently|today|now|current|latest)\b"
@@ -228,7 +229,8 @@ def _past_event(text: str, parts: list[str], anchored: bool) -> bool:
 
 _YEAR_EVENT = re.compile(
     r"\b(?:rode|won|flew|swam|built|sold|wrote|sang|taught|raised|collected|gathered|"
-    r"reopened|when did (?:[\w-]+ ){1,8}reopen|who cut|"
+    r"reopened|removed|edited|launched|sold|opened|closed|returned|reinstated|"
+    r"dropped|brought back|when did (?:[\w-]+ ){1,8}reopen|who cut|"
     r"(?:при|у|за|до|под)ш(?:ел|л[аои])|"
     r"arrived|departed|attended|joined|relocated|moved (?:in|into|from|to|out)|"
     r"(?:собрал|выиграл|победил|проехал|построил|открыл|заработал|перенесл|переехал|"
@@ -237,9 +239,9 @@ _YEAR_EVENT = re.compile(
     r"завершил|финишировал|отправил|прибыл|впервые показал)[аио]?(?:ся|сь)?)\b"
 )
 _CALENDAR_YEAR = re.compile(
-    rf"\b(?:(?:in|during|в)(?: (?:{_IN_MONTH}))?|осенью|весной|зимой|летом) "
+    rf"\b(?:(?:(?:in|during|at|on|for)(?: the| its)?|в|на)(?: (?:{_IN_MONTH}))?|осенью|весной|зимой|летом) "
     r"([1-9]\d{3})(?:\s+год[ау]\b|"
-    r"(?=$|[?!,;]|\.(?!\w)|\s+(?:and|и|а|at|in|after|before|during|в|на|после|до)\b))"
+    r"(?=$|[?!,;]|\.(?!\w)|\s+))"
 )
 _NARRATIVE_YEAR = re.compile(
     r"\b(?:in (?:the )?(?:spring|summer|autumn|fall|winter) of "
@@ -302,16 +304,31 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
     if (grammatical or relative or ordinal) and re.search(
         r"\b(?:release|version|build|issue|ticket|model|update|plans?|hypothesis|"
         r"верси\w*|релиз\w*|сборк\w*|гипотез\w*|предполож\w*)\b", text
-    ):
+    ) and not re.search(r"\b(?:removed|reinstated|returned|dropped|brought back)\b", text):
         return False
     if years and _NOT_FINISHED.search(text):
         return False
-    if not (relative or ordinal or _YEAR_EVENT.search(text) or (narrative and years) or grammatical):
+    if not (
+        relative
+        or ordinal
+        or _YEAR_EVENT.search(text)
+        or (narrative and years)
+        or grammatical
+        or (years and _ACTION.search(text))
+    ):
         return None
     if (years or relative) and _NON_EVENT.search(text):
         return False
     if not years and not relative:
         # A release number or issue suffix cannot serve as a calendar anchor.
+        if re.search(
+            r"\b(?:january|february|march|april|may|june|july|august|"
+            r"september|october|november|december|январ\w*|феврал\w*|март\w*|"
+            r"апрел\w*|ма\w*|июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|"
+            r"ноябр\w*|декабр\w*)\s+\d{1,2}[, ]+\d{4}\b",
+            text,
+        ):
+            return None
         return False if re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text) else None
     if any(int(year) >= datetime.now(timezone.utc).year for year in years):
         return False
@@ -320,7 +337,7 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
     )):
         return False
     action_text = re.sub(r'«[^»\n]{1,80}»|"[^"\n]{1,80}"', " ", text)
-    if _PRESENT_ACTION.search(re.sub(r"\bуспел[аои]? [а-я]+ть\b", "", action_text)):
+    if _PRESENT_ACTION.search(re.sub(r"\bуспел[аои]? [а-я]+ть\b", "", action_text)) and not _ACTION.search(text):
         return False
     # Paired interrogatives share a single predicate and date. Keep the
     # split for answer coverage, but assess the scope of the whole question.
@@ -347,10 +364,12 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
             or (narrative and _NARRATIVE_YEAR.search(wording))
         )
         if not dated and (
-            re.search(r"[?;]\s*\w", text) or (not index and not shares_subject)
+            re.search(r"[?;]\s*\w", text)
+            or (not index and not shares_subject)
         ):
             return False
-        if not _EVENT.search(wording) or not (
+        event_question = _EVENT.search(wording) or re.match(r"^(?:was|were|did)\b", wording)
+        if not event_question or not (
             _YEAR_EVENT.search(wording)
             or _ACTION.search(wording)
             or _NARRATIVE_ACTION.search(wording)
@@ -884,6 +903,15 @@ async def lookup_parts(
         except TimeoutError:
             return [], "timed_out", 0
         except Exception as exc:
+            # A nested federated search reports bounded provider capacity and
+            # contour deadlines as ResponseTimeout. Keep those failures in the
+            # timeout bucket so diagnostics do not confuse backpressure with a
+            # provider bug. Import lazily because app_runtime imports this
+            # policy module through the authoritative repository reader.
+            from .app_runtime import ResponseTimeout
+
+            if isinstance(exc, ResponseTimeout):
+                return [], "timed_out", 0
             _LOG.warning("Optional clause search failed (%s)", type(exc).__name__)
             return [], "failed", 0
 

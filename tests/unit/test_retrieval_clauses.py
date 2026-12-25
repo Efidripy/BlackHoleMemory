@@ -119,6 +119,23 @@ def test_clause_search_reports_empty_and_timed_out_separately():
     )
 
 
+def test_clause_provider_response_timeout_is_reported_as_timed_out():
+    from blackholememory.app_runtime import ResponseTimeout
+
+    async def search(part, *args, **kw):
+        raise ResponseTimeout("provider capacity deadline")
+
+    trace = []
+    result = asyncio.run(
+        lookup_parts(
+            QUERY, "demo", [], {}, search, time.perf_counter(), diagnostics=trace
+        )
+    )
+
+    assert result == {part: [] for part in split_parts(QUERY)}
+    assert [row["status"] for row in trace] == ["timed_out", "timed_out"]
+
+
 def test_only_numeric_ranks_and_known_reasons_are_exposed():
     a, b = sources()
     stages = {

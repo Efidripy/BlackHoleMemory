@@ -139,6 +139,18 @@ def test_structured_as_of_beats_language_and_edit_timestamp_is_not_evidence():
     )
 
 
+def test_temporal_rank_miss_preserves_an_open_conflict():
+    rows = [
+        record("old", "Booking rule used previously: manual approval.", OLD,
+               open_temporal_conflict=True),
+        record("new", "Booking rule used previously: automatic approval.", NEW),
+    ]
+    result = assess_time(Request(query="What was the booking rule previously?"), rows)
+    assert result["status"] == "weak"
+    assert result["reason"] == "open_temporal_conflict"
+    assert result["signals"]["open_temporal_conflict"] is True
+
+
 @pytest.mark.parametrize(
     "bad",
     [

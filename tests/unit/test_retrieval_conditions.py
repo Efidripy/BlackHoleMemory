@@ -272,3 +272,44 @@ def test_distinct_eligibility_categories():
         )
         is None
     )
+
+
+def test_inner_outer_side_does_not_transfer_across_families():
+    q = "What is shown on the inner side of the lid of the Lumen family jewelry boxes?"
+    outer_lumen = hit(
+        "The outer side of the lid of the Lumen family jewelry boxes shows a moon."
+    )
+    inner_arden = hit(
+        "The inner side of the lid of the Arden family jewelry boxes shows a star."
+    )
+    inner_lumen = hit(
+        "The inner side of the lid of the Lumen family jewelry boxes shows a bird."
+    )
+
+    assert mismatched_condition(q, [outer_lumen]) == "condition"
+    assert mismatched_condition(q, [outer_lumen, inner_arden]) == "condition"
+    assert consensus_skip(q, [outer_lumen, inner_arden]) == "condition_mismatch"
+    assert mismatched_condition(q, [outer_lumen, inner_lumen]) is None
+    assert consensus_skip(q, [outer_lumen, inner_lumen]) is None
+
+
+def test_explicit_family_mismatch_is_a_veto():
+    q = "Who owns the Lumen family?"
+    assert mismatched_condition(q, [hit("The Arden family is owned by Mira.")]) == "family"
+
+
+def test_house_owner_mismatch_is_a_veto_for_inner_lid_question():
+    q = "Что изображено на внутренней стороне крышки шкатулки из дома Крыловых?"
+    outer_krylov = hit(
+        "На внешней стороне крышки шкатулки из дома Крыловых изображена луна."
+    )
+    inner_usov = hit(
+        "На внутренней стороне крышки шкатулки из дома Усовых изображена звезда."
+    )
+    inner_krylov = hit(
+        "На внутренней стороне крышки шкатулки из дома Крыловых изображена птица."
+    )
+
+    assert mismatched_condition(q, [outer_krylov]) == "condition"
+    assert mismatched_condition(q, [outer_krylov, inner_usov]) == "condition"
+    assert mismatched_condition(q, [outer_krylov, inner_krylov]) is None

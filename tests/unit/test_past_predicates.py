@@ -17,6 +17,9 @@ from blackholememory.retrieval_policy import plan_scope
         "Which artist painted the banner at the 1995 festival?",
         "What delayed the 1997 expedition?",
         "Who coordinated the 2003 games and what was the prize?",
+        "Which backups succeeded in 2004?",
+        "Which exports passed during 2005?",
+        "What changed in 2006?",
     ],
 )
 def test_dated_predicate(query):
@@ -52,6 +55,9 @@ def test_dated_predicate(query):
         "Что за материал в 2007 году?",
         "Which guests who visited the 2002 exhibition?",
         "Which files uploaded in 2002?",
+        "Which backups are stored in 2002?",
+        "Which backups will succeed in 2002?",
+        "Which backups succeeded in 2998?",
         "Где лежат материалы, которые готовила группа в 2002 году?",
         "Кто оформлял настройки в 2002 году?",
         "Кто оформлял заявку в версии 2002.1?",

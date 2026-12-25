@@ -62,7 +62,7 @@ _MODIFIER = re.compile(
 def _past_clause(part: str) -> bool:
     # A filename, quoted label or attributive participle is not a predicate.
     wording = _MODIFIER.sub(r"\1 ", _NAME.sub(" ", question_body(part)))
-    if not _EVENT.search(wording):
+    if not (_EVENT.search(wording) or re.match(r"^(?:was|were|did)\b", wording)):
         return False
     return bool(
         _ACTION.search(wording)
@@ -96,7 +96,7 @@ def retry_intent(request) -> bool:
         and not future_date(text)
     ):
         return True
-    if not _EVENT.search(text) or any(
+    if not (_EVENT.search(text) or re.match(r"^(?:was|were|did)\b", text)) or any(
         p.search(text)
         for p in (_PRESENT, _FUTURE_REQUEST, _OPERATE, _ACTIVE, _NON_PAST, _INSTRUCTION)
     ):

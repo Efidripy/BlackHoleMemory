@@ -796,6 +796,15 @@ def assess_time(request: Any, memories: list[dict], *, thresholds=None) -> dict:
     if not selected and (
         intent.dates or intent.versions or intent.comparison or intent.intent == "past"
     ):
+        # A temporal rank miss must not erase an independently detected
+        # contradiction.  Both conflicting claims are useful evidence even
+        # when neither carries trusted observation metadata for this query.
+        # Preserve the conflict route so callers can surface both records and
+        # let the reader resolve the disagreement.
+        if signals.get("open_temporal_conflict"):
+            return {"status": "weak", "reason": "open_temporal_conflict", "signals": signals}
+        if signals.get("possible_conflict"):
+            return {"status": "weak", "reason": "possible_conflict", "signals": signals}
         reason = (
             "incomplete_comparison"
             if intent.comparison

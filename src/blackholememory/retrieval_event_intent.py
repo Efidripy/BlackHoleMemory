@@ -107,6 +107,18 @@ _SUBJECT_PAST = re.compile(
     r"(?:(?:(?:in |out )?(?:for |of ))?(?:the|an?|this|that|its|their|our|it|them)|"
     r"over)\b"
 )
+# A small set of unambiguous event predicates covers common intransitive
+# forms used with a calendar year. Keep this allowlist narrow because a bare
+# past participle can be an attributive modifier ("which files uploaded in
+# 2002"), and that wording must not widen an otherwise current search.
+_DATED_EVENT_PAST = re.compile(
+    r"^(?:who|what|which|how many) "
+    r"(?:(?!(?:who|that|which)\b)[a-z]+ ){0,5}"
+    r"(?:succeeded|failed|passed|arrived|departed|opened|closed|completed|finished|"
+    r"changed|moved|joined|returned|reported|recorded|ran|won|built|sold|wrote|"
+    r"used|applied|selected|approved|protected|restored|migrated|switched|"
+    r"decided|replaced|added|fixed|tested|deployed|recovered)\b"
+)
 # Without a following object, a past participle can modify the subject
 # ("files uploaded in ..."). Require an intransitive event in that form.
 _INTRANSITIVE = re.compile(
@@ -140,8 +152,13 @@ def dated_predicate(clause: str) -> bool:
     wording = " ".join(re.sub(r'«[^»]+»|"[^"]+"', " subject ", clause).split())
     if _NON_PREDICATE.search(wording):
         return False
-    if _SUBJECT_PAST.match(wording) or _INTRANSITIVE.match(wording) or re.match(
-        r"^(?:what|when|who|why|where|how|which) did \w", wording
+    if (
+        _SUBJECT_PAST.match(wording)
+        or _DATED_EVENT_PAST.match(wording)
+        or _INTRANSITIVE.match(wording)
+        or re.match(
+            r"^(?:what|when|who|why|where|how|which) did \w", wording
+        )
     ):
         return True
     if not re.match(

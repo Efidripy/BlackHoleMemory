@@ -44,6 +44,23 @@ def test_past_request_is_local_and_nonmutating(query):
 @pytest.mark.parametrize(
     "query",
     [
+        "Was the south tunnel on the Wisprail walk open to hikers during the 2020 festival?",
+        "Which subsystem was removed from Kilnbook in 2020 and which release brought it back in 2023?",
+        "Who edited Quarry Songs when it launched in 2008 and who took over in 2012?",
+        "Какой формат снимков «Резец» перестал поддерживать в 2022 году и когда его вернули?",
+        "Why was no blue thread sold at the 1996 Lowglen fair?",
+    ],
+)
+def test_calendar_year_event_questions_enable_history_scope(query):
+    original = Request(query=query, project="demo")
+    assert historical_question(query)
+    request, history, inferred = plan_scope(original)
+    assert inferred and history.include_historical and request.history_scope == "all"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
         "Очистить историю браузера",
         "Как проверить версию v1.2.3?",
         "Сейчас какой сервер?",
