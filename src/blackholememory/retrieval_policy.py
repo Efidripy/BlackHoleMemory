@@ -238,6 +238,25 @@ _CALENDAR_YEAR = re.compile(
     r"([1-9]\d{3})(?:\s+год[ау]\b|"
     r"(?=$|[?!,;]|\.(?!\w)|\s+(?:and|и|а|at|in|after|before|during|в|на|после|до)\b))"
 )
+_NARRATIVE_YEAR = re.compile(
+    r"\b(?:in (?:the )?(?:spring|summer|autumn|fall|winter) of "
+    r"(?=[1-9]\d{3}(?:$|[?!,;]|\.(?!\w)| ))|"
+    r"(?:at|during) the (?=[1-9]\d{3} (?!build|release|version|issue|ticket|model|update)[a-z])|"
+    r"(?=[1-9]\d{3} год[ау]?\b))([1-9]\d{3})\b"
+)
+# Require a subject and an object for English predicates that also occur
+# as modifiers in queries such as "which hosted services".
+_NARRATIVE_ACTION = re.compile(
+    r"\b(?:(?:which|what|how many) (?:[a-z]+ ){1,6}|who )"
+    r"(?:(?:hosted|marked) (?:the|an?|this|that)|made it)\b|"
+    r"\b(?:проходил[аои]?|(?:во)?ш(?:ел|л[аои]))\b"
+)
+_NON_EVENT = re.compile(
+    r"\b(?:if|suppose|scenarios?|hypothetical|simulation|imagine|settings?|configuration|"
+    r"how to|where to|must|needs?|requires?|maintains?|manages?|"
+    r"если|бы|представим|сценари\w*|симуляци\w*|настройк\w*|конфигураци\w*|"
+    r"хранится|находится|находятся|использует|требуется|доступ(?:ны|на|ен|но))\b"
+)
 _NOT_FINISHED = re.compile(
     r"\b(?:planned|scheduled|expected|proposed|intended|going to|might|could|would|"
     r"next|still|live|owns|leads|uses|runs|holds|stores|keeps|supports|plan(?:s)? to|план\w*|запланир\w*|ожида\w*|долж\w*|буд\w*|"
@@ -247,10 +266,16 @@ _NOT_FINISHED = re.compile(
 
 def _calendar_event(text: str, parts: list[str]) -> bool | None:
     """A past calendar year can date coordinated events, never an unrelated request."""
+    wording = _NAME.sub(" ", text)
     years = _CALENDAR_YEAR.findall(text)
+    narrative = _NARRATIVE_ACTION.search(wording)
+    if narrative:
+        years.extend(_NARRATIVE_YEAR.findall(wording))
+        if years and _NON_EVENT.search(text):
+            return False
     if years and _NOT_FINISHED.search(text):
         return False
-    if not _YEAR_EVENT.search(text):
+    if not _YEAR_EVENT.search(text) and not (narrative and years):
         return None
     if not years:
         # A release number or issue suffix cannot serve as a calendar anchor.
@@ -271,12 +296,15 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
             index == 0 and len(clauses) == 2 and _CALENDAR_YEAR.search(clauses[1])
             and re.fullmatch(r"(?:откуда|где|когда|куда) [а-я]+(?:л|лся|лась|лись|лось|ли|ла|ло)", clause)
         )
-        if not _CALENDAR_YEAR.search(clause) and (
+        wording = _NAME.sub(" ", clause)
+        dated = _CALENDAR_YEAR.search(clause) or (narrative and _NARRATIVE_YEAR.search(wording))
+        if not dated and (
             re.search(r"[?;]\s*\w", text) or (not index and not shares_subject)
         ):
             return False
-        wording = _NAME.sub(" ", clause)
-        if not _EVENT.search(wording) or not (_YEAR_EVENT.search(wording) or _ACTION.search(wording)):
+        if not _EVENT.search(wording) or not (
+            _YEAR_EVENT.search(wording) or _ACTION.search(wording) or _NARRATIVE_ACTION.search(wording)
+        ):
             return False
     return True
 

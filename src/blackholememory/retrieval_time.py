@@ -163,6 +163,8 @@ class TimeIntent:
     why: bool
     as_of: bool
     benchmark: tuple[str, str, str, tuple[str, ...]] | None = None
+    event_year: int | None = None
+    needs_day: bool = False
 
 
 def _dates(text: str) -> tuple[date, ...]:
@@ -182,6 +184,59 @@ def _dates(text: str) -> tuple[date, ...]:
 
 def _versions(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_VERSION.findall(_DATE.sub(" ", text))))
+
+
+_ORDER_CHOICE = re.compile(
+    r"\bчто\b[^?!;]{0,80}\b[а-я]{2,}(?:ют|ут|ят|ат|ется|ются|ится|ятся) раньше\b"
+    r"[^?!;]{0,60}[,:—-]\s*[^?!;,]{1,60}\bили\s+\w"
+)
+_YEAR = re.compile(r"(?<![\w.-])(?:19|20)\d{2}(?!\w|\.\d|-\d)")
+_YEAR_CONTEXT = re.compile(
+    r"\b(?:(?:in|during|at|for|of)(?: the| its)?|в|на) ((?:19|20)\d{2})\b"
+)
+_NON_EVENT = re.compile(
+    r"\b(?:planned|scheduled|proposed|expected|will|would|future|tomorrow|next year|"
+    r"not|never|планиру\w*|запланирова\w*|будет|будут|завтра|не)\b"
+)
+_DAY_REQUEST = re.compile(r"\b(?:date|when|which day|what day|когда|дат[ауые]|какого числа)\b")
+
+
+def _event_year(text: str) -> int | None:
+    """Only a standalone calendar reference can qualify a past-tense question."""
+    years = _YEAR.findall(text)
+    if (
+        len(years) != 1
+        or _YEAR_CONTEXT.findall(text) != years
+        or _PAST.findall(text) not in (["what was"], ["что было"])
+        or _ASOF.search(text)
+        or _CHANGE.search(text)
+        or _NON_EVENT.search(text)
+        or re.search(r"\b(?:how long|how old|ago|age|since|until|version|release|settings?|configuration|defaults?|"
+                     r"настройк\w*|конфигураци\w*|давно|давност\w*|возраст\w*|верси\w*|релиз\w*)\b", text)
+    ):
+        return None
+    return int(years[0])
+
+
+def _quoted_event(intent: TimeIntent, content: str, now: datetime) -> bool:
+    """Bind the subject and year in one statement, never via record timestamps."""
+    year = intent.event_year
+    if not year or year >= now.year:
+        return False
+    topics = intent.topics - {str(year), "date", "day", "many", "дата", "дату"}
+    for sentence in _PART.split(content.casefold().replace("ё", "е")):
+        if any(pattern.search(sentence) for pattern in (_NON_EVENT, _CURRENT, _CHANGE)):
+            continue
+        if _topic_overlap(topics, sentence) < 2:
+            continue
+        normalized = _NAMED_DAY.sub(_normalize_day, sentence)
+        days = _dates(normalized)
+        years = set(_YEAR.findall(_DATE.sub(" ", normalized)))
+        if any(day.year != year for day in days) or years - {str(year)}:
+            continue
+        if days or (not intent.needs_day and str(year) in _YEAR_CONTEXT.findall(sentence)):
+            return True
+    return False
 
 
 def parse_time(query: str) -> TimeIntent | None:
@@ -206,6 +261,12 @@ def parse_time(query: str) -> TimeIntent | None:
         )
     if re.search(r"\b(?:sorted|sort|ordered|order|listed|list|placed|place)\b", text):
         temporal = temporal.replace("before or after", "")
+    if _ORDER_CHOICE.search(text) and _PAST.findall(text) == ["раньше"] and not (
+        dates or versions or _CURRENT.search(text) or _CHANGE.search(text)
+        or _COMPARE.search(text) or _ASOF.search(text) or _YEAR.search(text)
+        or re.search(r"\b(?:давно|назад|прежде|тогда|вчера|был[аои]?)\b", text)
+    ):
+        temporal = temporal.replace(" раньше", "", 1)
     past, current = bool(_PAST.search(temporal)), bool(_CURRENT.search(text))
     change = bool(_CHANGE.search(text))
     why = bool(_WHY.search(text) and change)
@@ -251,7 +312,11 @@ def parse_time(query: str) -> TimeIntent | None:
         metrics = re.findall(r"\bp\d{2,3}\b", text)
         if len(counts) == len(metrics) == 1:
             benchmark = (counts[0][0].replace(",", ""), counts[0][1], metrics[0], references(text))
-    return TimeIntent(intent, dates, versions, topics, comparison, why, as_of, benchmark)
+    year = _event_year(text) if intent == "past" else None
+    return TimeIntent(
+        intent, dates, versions, topics, comparison, why, as_of, benchmark,
+        year, bool(year and _DAY_REQUEST.search(text)),
+    )
 
 
 def _recorded_benchmark(intent: TimeIntent, content: str) -> bool:
@@ -478,6 +543,10 @@ def _match(
             or (past and not both_states)
         ):
             return None
+    elif intent.event_year:
+        if not _quoted_event(intent, content, now):
+            return None
+        basis, stamp = "date_mention", None
     elif intent.intent == "past" and end and end <= now:
         basis, stamp = "valid_to", end
     elif intent.intent == "past" and (past or (overlap >= 3 and _recorded_benchmark(intent, content))):

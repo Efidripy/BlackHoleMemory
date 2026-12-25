@@ -196,3 +196,30 @@ def test_bad_work_status_blocks_a_reading(state):
 
 def test_explicit_project_binding():
     assert recover([item()], project="different") == BASE
+
+
+def test_result_after_completed_change():
+    question = "Какой результат показал валидатор AX-804 после ограничения времени CLI и бенчмарка?"
+    row = item(claim="validator 17/18")
+    row["content"] = row["content"].replace(
+        "release completed.", "closed: bounded 30s CLI/benchmark, validator 17/18."
+    ).replace("checks: validator 17/18", "checks: OK")
+    assert recover([row], question)["status"] == "weak"
+    for old, new in [
+        ("bounded", "planned to bound"),
+        ("bounded", "not bounded"),
+        ("benchmark", "other"),
+        ("validator", "previously validator"),
+        ("bounded", "if bounded"),
+    ]:
+        other = dict(row, content=row["content"].replace(old, new))
+        assert recover([other], question) == BASE
+
+
+def test_pre_change_checks_do_not_prove_a_result_afterwards():
+    row = item(claim="baseline validator 17/18")
+    row["content"] = row["content"].replace(
+        "release completed.", "closed: bounded 30s CLI/benchmark."
+    )
+    q = "Какой результат показал валидатор AX-804 после ограничения времени CLI и бенчмарка?"
+    assert recover([row], q) == BASE

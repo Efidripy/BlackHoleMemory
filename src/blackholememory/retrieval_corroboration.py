@@ -17,7 +17,7 @@ _NAME = re.compile(r"(?<![\w.-])(?:[A-Z]{3,}|[A-Z][a-z][A-Za-z]{2,})(?![\w.-])")
 _PHRASE = re.compile(
     r'["«“`]([А-ЯЁA-Z][\w-]{1,48}(?:[ \t]+[\w-]{1,48}){1,5})["»”`]'
 )
-_WEEKDAY = re.compile(r"(?i)\bon ((?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b")
+_WEEKDAY = re.compile(r"(?i)\bon (?:an? )?((?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b")
 _QUESTION = re.compile(
     r"^\s*(?:how|what|when|where|why|which|who|whose|whom|did|does|do|is|was|were|has|can)\b",
     re.I,
@@ -232,11 +232,48 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     return False
 
 
+def _unresolved_prose_name(query: str, memories: list[dict]) -> bool:
+    """A similar spelling alone cannot establish identity in a Russian question."""
+    if "?" not in query or not re.search(r"[А-ЯЁ][а-яё]{4}", query):
+        return False
+    from .retrieval_inflection import _case_pair
+    from .retrieval_supporting import _APPENDIX
+
+    # Only unquoted, sentence-internal names after a lowercase prose word.
+    # Initial capitals, abbreviations, filenames and quoted identifiers have
+    # their own rules. A shared prefix is evidence of ambiguity, never a match.
+    requested = {
+        m[1].casefold()
+        for m in re.finditer(
+            r"\b[а-яё]+[ \t]+([А-ЯЁ][а-яё]{4,31})(?![\w-]|\.\w)", query
+        )
+    }
+    if not requested:
+        return False
+    bodies = [_APPENDIX.split(_text(hit), maxsplit=1)[0] for hit in memories[:5]]
+    words = {
+        word.casefold()
+        for body in bodies
+        for word in re.findall(r"(?<![\w-])[А-ЯЁа-яё]{3,48}(?![\w-])", body)
+    }
+    capitals = {
+        word.casefold()
+        for body in bodies
+        for word in re.findall(r"(?<![\w-])[А-ЯЁ][а-яё]{3,31}(?![\w-])", body)
+    }
+    return any(
+        name not in words
+        and any(word.startswith(name[:3]) for word in capitals)
+        and not any(_case_pair(name, word) for word in words if word.startswith(name[:3]))
+        for name in requested
+    )
+
+
 def missing_subjects(query: str, memories: list[dict]) -> bool:
     """A model grade cannot supply missing subjects or resource setup instructions."""
     if len(query) > 512:
         return False
-    if missing_identifiers(query, memories[:5]):
+    if missing_identifiers(query, memories[:5]) or _unresolved_prose_name(query, memories):
         return True
     # In English a capital at the start of a question is grammatical.
     # An interior proper name must still be accounted for in the sources.

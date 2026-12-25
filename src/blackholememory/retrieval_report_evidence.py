@@ -308,11 +308,34 @@ def _fields(row: dict):
     return fields
 
 
+def _completed_change(part: str, fields: dict) -> bool:
+    """Only an observed result from a completed, identified change may follow it."""
+    split = re.split(r"(?i)\b(?:после|after)\b", part)
+    if len(split) == 1:
+        return True
+    if len(split) != 2:
+        return False
+    condition = _terms(split[1])
+    done = fields.get("done", fields.get("сделано"))[1]
+    return bool(
+        condition & {"update", "limit"}
+        and len(condition) >= 3
+        and condition <= _terms(done)
+        and set(lookup_keys(part, query=True)) & set(lookup_keys(done))
+        and re.search(r"(?i)\b(?:updated|bounded|обновлен[аоы]?|ограничен[аоы]?)\b", done)
+        and not _PENDING.search(done)
+        and not re.search(
+            r"(?i)\b(?:before|previously|prior|baseline|old|original|до|ранее|прежн\w*)\b",
+            done,
+        )
+    )
+
+
 def _match(part: str, row: dict, fields: dict):
     if re.search(
-        r"(?i)\b(?:before|after|до|после|перед|если|if|unless|without|не|not|except|кроме)\b",
+        r"(?i)\b(?:before|до|перед|если|if|unless|without|не|not|except|кроме)\b",
         part,
-    ):
+    ) or not _completed_change(part, fields):
         return None
     prefix = "\n".join(
         text
@@ -345,6 +368,14 @@ def _match(part: str, row: dict, fields: dict):
             continue
         for match in re.finditer(r"[^;]+", line):
             clause = match[0].strip()
+            if re.search(r"(?i)\b(?:после|after)\b", part) and (
+                field not in {"done", "checks", "validation", "сделано", "проверки"}
+                or re.search(
+                    r"(?i)\b(?:before|prior|previously|baseline|old|original|до|ранее|прежн\w*)\b",
+                    clause,
+                )
+            ):
+                continue
             # A caption can give an observed count before a colon introduces
             # commentary. Only the complete label and parenthesized reading
             # are then cited. Never clip a leading negative or hypothesis.
