@@ -16,11 +16,33 @@ from .retrieval_supporting import _APPENDIX, _FLAGS, _flag, _value
 from .retrieval_time import _MONTH_DAY, _MONTH_NUMBERS
 
 _FIELD = re.compile(
-    r"(?im)^(title|done|checks|validation|decisions?|"
+    r"(?im)^(title|done|checks|validation|decisions?|next|risks/notes|conversation_notes|"
     r"заголовок|сделано|проверки|решения):[ \t]*([^\r\n]+)"
 )
 _HEADER = re.compile(
     r"(?i)^(?:[\w.-]+ )?(?:hybrid session record|(?:workflow )?checkpoint):$"
+)
+_NOTES = {"risks/notes", "conversation_notes", "next"}
+_QUALIFIER = re.compile(
+    r"(?i)\b(?:except|unless|but|instead|maybe|possibly|postponed|deferred|"
+    r"unconfirmed|hypothetical|uncertain|provided|conditional|retracted|"
+    r"кроме|только|отложен\w*|возможно|услови\w*|вместо)\b"
+)
+_ACRONYM = re.compile(r"\b[A-Z][A-Z0-9_]{1,15}\b")
+# A free-text caption between the graph name and a suite may switch owners.
+_METRIC = re.compile(
+    r"(?i)(?:(?:parser registry|inventory|projection|lifecycle|mixed)[= ]"
+    r"(?:[a-f0-9]{8,64}|\d+(?:[/+]\d+)*)|"
+    r"\d+/\d+ parser/inventory(?:, \d+/\d+)?(?:, parser_errors=\d+)?)"
+)
+_BASELINE = re.compile(
+    r"(?i)([\w.-]+) baseline (?:graph \d+/\d+, )?(?:unresolved \d+/\d+, )?"
+    r"(?:parser errors \d+, )?conventions? (\d{1,10}) proposals?/(\d{1,10}) accepted\.?"
+)
+_UNCERTAIN = re.compile(
+    r"(?i)\?|\b(?:planned|pending|if|unless|expected|example|sample|mock|unknown|"
+    r"maybe|may|might|could|would|should|risk|possible|unconfirmed|hypothetical|"
+    r"invalid|not|never|no|не|нет|если|возможно|ожида\w*|пример|планируется)\b"
 )
 _PENDING = re.compile(
     r"(?i)\?|\b(?:pending|unknown|unverified|proposed|scheduled|planned|example|sample|expected|"
@@ -101,6 +123,16 @@ _EQUIVALENTS = (
     "level уровни",
     "independent независимая",
     "question questions вопросах",
+    "preview предпросмотр",
+    "data данным",
+    "pause паузе",
+    "gateway шлюза",
+    "active активной",
+    "taxonomy таксономического",
+    "immediately немедленного",
+    "expose появления",
+    "configuration configures",
+    "resume продолжением",
 )
 _ALIASES = {word: group.split()[0] for group in _EQUIVALENTS for word in group.split()}
 _FILLER = set(
@@ -182,7 +214,12 @@ def _answer(part: str, terms: set[str], text: str, field: str) -> bool:
                 statement,
             )
         )
-    if _PENDING.search(text):
+    # A queue can explicitly report zero pending items. Keep the exception
+    # confined to numeric counters, never to a free-standing "pending".
+    checked = text
+    if "count" in terms and "pause" in terms and field == "checks":
+        checked = re.sub(r"(?i)\bpending=0(?=\s|$)", "", text)
+    if _PENDING.search(checked):
         return False
     if re.search(r"(?i)\b(?:сколько|how many)\b", part):
         if not _COUNT.search(text):
@@ -250,8 +287,17 @@ def _answer(part: str, terms: set[str], text: str, field: str) -> bool:
             and bool(re.search(r"(?i)\bapi [a-f0-9]{7,40}\b", text))
         )
     if "count" in terms:
-        return any(
-            re.search(rf"(?i)\b{re.escape(key)}=\d+/\d+\b", text) for key in common
+        return (
+            len(
+                [
+                    key
+                    for key in re.findall(
+                        r"(?i)\b([\w-]+)\s*=\s*\d+\s*/\s*\d+\b", text.casefold()
+                    )
+                    if key in common
+                ]
+            )
+            == 1
         )
     if "severity" in terms:
         return "severity" in local and "issue" in common and len(common) >= 3
@@ -308,6 +354,144 @@ def _fields(row: dict):
     return fields
 
 
+def _note_match(
+    part: str, field: str, clause: str, prefix: str, wanted: set[str]
+) -> bool:
+    """Notes require a typed observation. Future action evidence retains its label."""
+    if (
+        _UNCERTAIN.search(re.sub(r"(?i)\b(?:planned|should)\b", "", part.rstrip("?")))
+        or _PENDING.search(prefix)
+        or _QUALIFIER.search(clause)
+        or len(clause) > 250
+    ):
+        return False
+    missing = wanted - _terms(prefix + "\n" + clause)
+    if field == "next":
+        if _asks_for_refresh(part):
+            # Keep both the explicit condition and the instruction. A
+            # user asking what *was* refreshed never enters this branch.
+            condition, _, instruction = clause.partition(", ")
+            names = set(_ACRONYM.findall(part))
+            return bool(
+                not missing - {"update"}
+                and re.match(r"(?i)^if .+ must .+", condition)
+                and not _PENDING.search(re.sub(r"(?i)\b(?:if|must)\b", "", condition))
+                and re.fullmatch(
+                    r"(?i)(?:restart/)?refresh [\w.-]+(?: [\w.-]+){0,3}\.?", instruction
+                )
+                and not _UNCERTAIN.search(instruction)
+                and names
+                and names == set(_ACRONYM.findall(condition))
+                and names == set(_ACRONYM.findall(instruction))
+                and len(wanted & _terms(prefix)) >= 2
+                and len(wanted & _terms(condition)) >= 4
+            )
+        if re.search(r"(?i)\b(?:запланировали|planned)\b", part):
+            return bool(
+                not missing
+                - {
+                    "запланировали",
+                    "следующим",
+                    "шагом",
+                    "access",
+                    "planned",
+                    "next",
+                    "step",
+                }
+                and re.match(
+                    r"(?i)^(?:design|implement|add|build|create|prepare|update)\b",
+                    clause,
+                )
+                and not _PENDING.search(clause)
+                and (wanted & _terms(prefix) & _terms(clause))
+                - {"data", "plan", "access"}
+                and (
+                    "access" not in wanted
+                    or re.search(r"(?i)\b(?:read-only|access)\b", clause)
+                )
+            )
+        if re.search(r"(?i)\b(?:перед продолжением|before resuming)\b", part):
+            return bool(
+                not missing - {"требовалось", "before", "resuming"}
+                and "plan" in _terms(prefix)
+                and re.match(r"(?i)^resume only after .+\bconfigures? \w+", clause)
+                and not _PENDING.search(clause)
+            )
+        return False
+    if _PENDING.search(clause) or _UNCERTAIN.search(clause):
+        return False
+    if field == "conversation_notes":
+        title = prefix.splitlines()[0].casefold()
+        labels = re.findall(r"(?i)\b[a-z]+-\d+\b", clause)
+        return bool(
+            not missing
+            - {
+                "исполнителю",
+                "тогда",
+                "пришлось",
+                "повторить",
+                "попытку",
+                "retry",
+                "why",
+            }
+            and re.search(r"(?i)\b(?:почему|why)\b", part)
+            and re.search(r"(?i)\b(?:повторить попытку|retry)\b", part)
+            and title in {name.casefold() for name in _REFERENCE.findall(part)}
+            and labels
+            and title.endswith("-".join(labels).casefold())
+            and re.fullmatch(
+                r"(?i)(?:[a-z]+-\d+ )+retry (?:after|due to) (?:prior )?[\w-]+ (?:error|failure)\.?",
+                clause,
+            )
+        )
+    if {"answer", "code", "returned"} <= wanted:
+        reading = re.fullmatch(
+            r"(?i)([\w.-]+) (?:endpoint )?returned [1-5]\d\d\.?", clause
+        )
+        return bool(
+            reading
+            and reading[1].casefold() in wanted
+            and not missing - {"старом", "report"}
+        )
+    if missing:
+        return False
+    if "severity" in wanted:
+        counts = re.findall(
+            r"(?i)\b(\d+) (?:critical|high|moderate|low|medium)\b", clause
+        )
+        amounts = {term for term in wanted if term.isdecimal()}
+        return bool(
+            re.fullmatch(
+                r"(?i)[\w.-]+ reports? \d+ (?:critical|high|moderate|low|medium)"
+                r"(?:(?:,| and) \d+ (?:critical|high|moderate|low|medium))*"
+                r" (?:dependency )?(?:issues?|vulnerabilit(?:y|ies))\.?",
+                clause,
+            )
+            and clause.split()[0].casefold() in wanted
+            and (not amounts or amounts == {str(sum(map(int, counts)))})
+            and _answer(part, wanted, clause, field)
+        )
+    # A bare risk flag cannot establish a current value. Only a specifically
+    # requested historical closeout snapshot may cite a literal environment flag.
+    return bool(
+        re.search(r"(?i)\b(?:закрытия|closeout|closure)\b", part)
+        and re.search(r"(?i)\b(?:closed|closeout|completed|закрыт\w*)\b", prefix)
+        and re.fullmatch(
+            r"(?i)(?:live|production|staging|dev|local) [a-z]+_\w+[ :=]+(?:true|false)\.?",
+            clause,
+        )
+        and _answer(part, wanted, clause, field)
+    )
+
+
+def _asks_for_refresh(part: str) -> bool:
+    return bool(
+        re.search(
+            r"(?i)\b(?:что (?:нужно|следует) обновить|what should be refreshed)\b", part
+        )
+    )
+
+
 def _completed_change(part: str, fields: dict) -> bool:
     """Only an observed result from a completed, identified change may follow it."""
     split = re.split(r"(?i)\b(?:после|after)\b", part)
@@ -317,12 +501,29 @@ def _completed_change(part: str, fields: dict) -> bool:
         return False
     condition = _terms(split[1])
     done = fields.get("done", fields.get("сделано"))[1]
+    if re.search(r"(?i)\b(?:при паузе|at pause)\b", split[0]):
+        keys = set(references(split[1]))
+        title = fields.get("title", (0, ""))[1]
+        return bool(
+            keys
+            and keys == set(references(title)) == set(references(done))
+            and "pause" in _terms(title)
+            and "count" in _terms(split[0])
+            and not _PENDING.search(done)
+            and not _QUALIFIER.search(done)
+            and re.search(
+                r"(?i)\b(?:completed|closed|verified|finished|завершен\w*|проверен\w*)\b",
+                done,
+            )
+        )
     return bool(
         condition & {"update", "limit"}
         and len(condition) >= 3
         and condition <= _terms(done)
         and set(lookup_keys(part, query=True)) & set(lookup_keys(done))
-        and re.search(r"(?i)\b(?:updated|bounded|обновлен[аоы]?|ограничен[аоы]?)\b", done)
+        and re.search(
+            r"(?i)\b(?:updated|bounded|обновлен[аоы]?|ограничен[аоы]?)\b", done
+        )
         and not _PENDING.search(done)
         and not re.search(
             r"(?i)\b(?:before|previously|prior|baseline|old|original|до|ранее|прежн\w*)\b",
@@ -332,9 +533,10 @@ def _completed_change(part: str, fields: dict) -> bool:
 
 
 def _match(part: str, row: dict, fields: dict):
+    gate = bool(re.search(r"(?i)\b(?:перед продолжением|before resuming)\b", part))
     if re.search(
         r"(?i)\b(?:before|до|перед|если|if|unless|without|не|not|except|кроме)\b",
-        part,
+        re.sub(r"(?i)\b(?:перед продолжением|before resuming)\b", "", part),
     ) or not _completed_change(part, fields):
         return None
     prefix = "\n".join(
@@ -344,13 +546,31 @@ def _match(part: str, row: dict, fields: dict):
     )
     keys = set(lookup_keys(part, query=True))
     names = {w.casefold() for w in _REFERENCE.findall(part)}
-    if not keys and not names:
+    advice = _asks_for_refresh(part)
+    if not keys and not names and not advice:
         return None
     owners = set(references(prefix))
-    if len(owners) > 1 and not owners <= keys:
+    # A plan can enumerate several numbered subitems followed by a separate
+    # ADR. Only the complete enumeration can qualify its baseline count.
+    plan = prefix.partition(";")[0]
+    pairs = re.findall(r"(?i)\b([a-z]+\d+)\.\d+/([a-z]+-\d+)\b", plan)
+    baseline = bool(
+        pairs
+        and {key.casefold() for _, key in pairs} == keys
+        and not set(references(plan))
+        - keys
+        - {sub.casefold() for sub in re.findall(r"(?i)\b[a-z]+\d+\.\d+(?=/)", plan)}
+        and all(parent.casefold() in _terms(part) for parent, _ in pairs)
+        and {"accepted", "plan", "proposal", "enable"} <= _terms(part)
+        and re.search(r"(?i)\bplan (?:now )?includes\b", plan)
+        and not _PENDING.search(plan)
+    )
+    if len(owners) > 1 and not owners <= keys and not baseline:
         return None
-    if not keys.intersection(lookup_keys(prefix)) and not any(
-        name in prefix.casefold() for name in names
+    if (
+        not advice
+        and not keys.intersection(lookup_keys(prefix))
+        and not any(name in prefix.casefold() for name in names)
     ):
         return None
     # A day and month may be written as an ISO date in a report heading.
@@ -366,8 +586,44 @@ def _match(part: str, row: dict, fields: dict):
     for field, (offset, line) in fields.items():
         if field in {"title", "заголовок"}:
             continue
+        if (
+            gate or advice or re.search(r"(?i)\b(?:запланировали|planned)\b", part)
+        ) and field != "next":
+            continue
         for match in re.finditer(r"[^;]+", line):
             clause = match[0].strip()
+            start = offset + match.start() + len(match[0]) - len(match[0].lstrip())
+            if field in _NOTES:
+                surrounding = line[: match.start()] + " " + line[match.end() :]
+                if (
+                    not baseline
+                    and not _UNCERTAIN.search(line[: match.start()])
+                    and not _PENDING.search(surrounding)
+                    and not _QUALIFIER.search(surrounding)
+                    and keys <= set(lookup_keys(prefix))
+                    and (
+                        field == "conversation_notes"
+                        or not set(references(clause)) - keys
+                    )
+                    and not missing_subjects(
+                        part, [{"content": prefix + "\n" + clause}]
+                    )
+                    and _note_match(part, field, clause, prefix, wanted)
+                ):
+                    if field == "next":
+                        if match.start() != 0:
+                            continue
+                        start = _source(row).rfind("\n", 0, offset) + 1
+                    matches.append((start, offset + match.end()))
+                continue
+            if baseline and (
+                field != "checks"
+                or not (reading := _BASELINE.fullmatch(clause))
+                or reading[1].casefold() not in wanted
+                or int(reading[3]) > int(reading[2])
+                or len(re.findall(r"(?i)\baccepted\b", line)) != 1
+            ):
+                continue
             if re.search(r"(?i)\b(?:после|after)\b", part) and (
                 field not in {"done", "checks", "validation", "сделано", "проверки"}
                 or re.search(
@@ -388,6 +644,31 @@ def _match(part: str, row: dict, fields: dict):
                 clause = re.split(r"(?<=\w):\s+", clause, maxsplit=1)[0]
             context = prefix + "\n" + clause
             topics = _terms(context)
+            if field == "checks" and {"focused", "passed", "test"} <= wanted:
+                # The leading graph identity scopes an otherwise terse suite
+                # only on a single-subject, single-suite check line.
+                labels = [
+                    word.strip()
+                    for word in line[: match.start()].split(";")
+                    if word.strip()
+                ]
+                owner = labels and re.fullmatch(
+                    r"(?i)([\w.-]+) graph_[a-f0-9]{8,64}(?: digest=[a-f0-9]{8,64})?",
+                    labels[0],
+                )
+                if (
+                    owner
+                    and owner[1].casefold() in wanted
+                    and len(_DIGEST.findall(line)) == 1
+                    and len(re.findall(r"(?i)\b(?:focused|passed)\b", line)) == 2
+                    and not _UNCERTAIN.search(line[: match.start()])
+                    and not re.search(
+                        r"(?i)\b(?:other|another|except|different|instead)\b", line
+                    )
+                    and all(_METRIC.fullmatch(metric) for metric in labels[1:])
+                    and re.fullmatch(r"(?i)focused \d+ passed", clause)
+                ):
+                    topics.add(owner[1].casefold())
             # A recorded decision may describe the same component of a
             # terse check. Never transfer its actual outcome or quantity.
             if field in {"checks", "validation", "проверки"}:
@@ -416,7 +697,6 @@ def _match(part: str, row: dict, fields: dict):
                 continue
             if not _answer(part, wanted, clause, field):
                 continue
-            start = offset + match.start() + len(match[0]) - len(match[0].lstrip())
             matches.append((start, start + len(clause)))
     return matches[0] if len(matches) == 1 else None
 
@@ -469,7 +749,20 @@ def recover_report(request, rows: list[dict], result: dict) -> dict:
                 layer.get("lifecycle") not in (None, "active", "validated")
                 or layer.get("archived_at")
                 or layer.get("provenance") == "synthetic"
-                or layer.get("status") in ("pending", "open", "running")
+                or str(layer.get("status") or "").strip().casefold()
+                in (
+                    "pending",
+                    "open",
+                    "running",
+                    "planned",
+                    "unverified",
+                    "cancelled",
+                    "canceled",
+                    "invalid",
+                    "unknown",
+                    "draft",
+                    "proposed",
+                )
                 or layer.get("project", _project(row)) != _project(row)
                 for layer in (row, row.get("metadata") or {})
             )

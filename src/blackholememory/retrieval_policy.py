@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from .retrieval_admission import clause_allowance
+from .retrieval_admission import clause_allowance, under_pressure
 from .retrieval_scope import resolve_history_scope
 from .retrieval_inflection import display_name_query
 from .retrieval_clause_retry import (
@@ -228,8 +228,10 @@ def _past_event(text: str, parts: list[str], anchored: bool) -> bool:
 _YEAR_EVENT = re.compile(
     r"\b(?:rode|won|flew|swam|built|sold|wrote|sang|taught|raised|collected|gathered|"
     r"reopened|when did (?:[\w-]+ ){1,8}reopen|who cut|"
+    r"(?:при|у|за|до|под)ш(?:ел|л[аои])|"
+    r"arrived|departed|attended|joined|relocated|moved (?:in|into|from|to|out)|"
     r"(?:собрал|выиграл|победил|проехал|построил|открыл|заработал|перенесл|переехал|"
-    r"посадил|провел|успел|отправил|привезл|доставил|принял|выпустил|прожил|"
+    r"посадил|провел|успел|посетил|приехал|уехал|привезл|доставил|принял|выпустил|прожил|"
     r"перевезл|прижил|основал|создал|закрыл|появил|начал|зажгл|стартовал|"
     r"завершил|финишировал|отправил|прибыл|впервые показал)[аио]?(?:ся|сь)?)\b"
 )
@@ -253,9 +255,9 @@ _NARRATIVE_ACTION = re.compile(
 )
 _NON_EVENT = re.compile(
     r"\b(?:if|suppose|scenarios?|hypothetical|simulation|imagine|settings?|configuration|"
-    r"how to|where to|must|needs?|requires?|maintains?|manages?|"
+    r"how to|where to|must|needs?|requires?|maintains?|manages?|defaults?|"
     r"если|бы|представим|сценари\w*|симуляци\w*|настройк\w*|конфигураци\w*|"
-    r"хранится|находится|находятся|использует|требуется|доступ(?:ны|на|ен|но))\b"
+    r"хранится|находится|находятся|использует|требуется|по умолчанию|доступ(?:ны|на|ен|но))\b"
 )
 _NOT_FINISHED = re.compile(
     r"\b(?:planned|scheduled|expected|proposed|intended|going to|might|could|would|"
@@ -271,12 +273,12 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
     narrative = _NARRATIVE_ACTION.search(wording)
     if narrative:
         years.extend(_NARRATIVE_YEAR.findall(wording))
-        if years and _NON_EVENT.search(text):
-            return False
     if years and _NOT_FINISHED.search(text):
         return False
     if not _YEAR_EVENT.search(text) and not (narrative and years):
         return None
+    if years and _NON_EVENT.search(text):
+        return False
     if not years:
         # A release number or issue suffix cannot serve as a calendar anchor.
         return False if re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", text) else None
@@ -289,6 +291,16 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
     action_text = re.sub(r'«[^»\n]{1,80}»|"[^"\n]{1,80}"', " ", text)
     if _PRESENT_ACTION.search(re.sub(r"\bуспел[аои]? [а-я]+ть\b", "", action_text)):
         return False
+    # Paired interrogatives share a single predicate and date. Keep the
+    # split for answer coverage, but assess the scope of the whole question.
+    paired = re.match(
+        r"^(?:откуда и куда|куда и откуда|где и когда|когда и где|"
+        r"when and where|where and when|from where and to where)\b", text
+    )
+    if paired and len(parts) == 2 and parts[0] in {
+        "откуда", "куда", "где", "когда", "when", "where", "from where"
+    }:
+        parts = []
     clauses = parts or [text]
     for index, clause in enumerate(clauses):
         # A previous question, unlike a conjunction, cannot supply a missing date.
@@ -687,7 +699,28 @@ async def lookup_parts(
     searches = clause_queries(parts)
 
     deadline = clock + budget
-    active = asyncio.Semaphore(3)
+    pressure = under_pressure()
+    local = {}
+    supported = coverage["covered"] > 0
+    if pressure and hits and project:
+        from .retrieval_clauses import local_clause_pages
+
+        pages = local_clause_pages(parts, project, hits)
+        for part in missing:
+            # Inherited subjects must not disappear in a local shortcut.
+            if searches[part] != part:
+                continue
+            verified = supporting_rows(parts, part, pages[part], project)
+            if verified:
+                local[part] = verified
+                supported = True
+            elif references(part) or revisions(part, query=True):
+                # The named source may already be available for full-query
+                # review. A nomination is not evidence of a complete answer.
+                named = [row for row in pages[part] if reference_candidate(part, row)]
+                if named:
+                    local[part] = named
+    active = asyncio.Semaphore(2 if pressure else 3)
 
     async def lookup(part, offset):
         try:
@@ -710,6 +743,8 @@ async def lookup_parts(
             return [], "failed", 0
 
     async def bounded(part, offset=0):
+        if not offset and part in local:
+            return local[part], "reused", len(local[part])
         try:
             async with asyncio.timeout(max(0, deadline - time.perf_counter())), active:
                 if time.perf_counter() >= deadline:
@@ -726,7 +761,7 @@ async def lookup_parts(
             {"part": parts.index(part) + 1, "status": status, "count": len(rows)}
             for part, (rows, status, _) in zip(missing, results, strict=True)
         )
-    target = retry_target(parts, missing, results, project, coverage["covered"] > 0)
+    target = retry_target(parts, missing, results, project, supported)
     if target and deadline - time.perf_counter() >= 0.1:
         page, status, _ = await bounded(target, 8)
         first = batches[target]

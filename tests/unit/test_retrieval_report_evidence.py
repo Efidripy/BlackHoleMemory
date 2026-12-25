@@ -53,6 +53,9 @@ def test_exact_proof_in_extended_visible_window():
         {"observed_at": "2999-01-01T00:00:00Z"},
         {"project": "another"},
         {"status": "running"},
+        {"status": " PLANNED "},
+        {"status": "cancelled"},
+        {"status": "unverified"},
         {"provenance": "synthetic"},
     ],
 )
@@ -201,9 +204,13 @@ def test_explicit_project_binding():
 def test_result_after_completed_change():
     question = "Какой результат показал валидатор AX-804 после ограничения времени CLI и бенчмарка?"
     row = item(claim="validator 17/18")
-    row["content"] = row["content"].replace(
-        "release completed.", "closed: bounded 30s CLI/benchmark, validator 17/18."
-    ).replace("checks: validator 17/18", "checks: OK")
+    row["content"] = (
+        row["content"]
+        .replace(
+            "release completed.", "closed: bounded 30s CLI/benchmark, validator 17/18."
+        )
+        .replace("checks: validator 17/18", "checks: OK")
+    )
     assert recover([row], question)["status"] == "weak"
     for old, new in [
         ("bounded", "planned to bound"),
@@ -223,3 +230,221 @@ def test_pre_change_checks_do_not_prove_a_result_afterwards():
     )
     q = "Какой результат показал валидатор AX-804 после ограничения времени CLI и бенчмарка?"
     assert recover([row], q) == BASE
+
+
+def report(title, done, fields):
+    row = item(title)
+    row["content"] = (
+        f"atlas hybrid session record:\ntitle: {title}\ndone: {done}\n{fields}"
+    )
+    return row
+
+
+def excerpts(rows, query):
+    result = recover(rows, query)
+    assert result["status"] == "weak"
+    sig = result["signals"]
+    return [
+        rows[ref["position"] - 1]["content"][ref["start"] : ref["end"]]
+        for ref in sig.get("local_evidence") or sig["part_evidence"]
+    ]
+
+
+def test_observed_endpoint_status_is_not_a_predicted_error():
+    q = "Какой код ответа вернул sync_feed в старом отчёте AX-804?"
+    claim = "sync_feed endpoint returned 503."
+    row = report("AX-804", "AX-804 closed", "risks/notes: " + claim)
+    assert excerpts([row], q) == [claim]
+    for bad in (
+        "if " + claim,
+        "example; " + claim,
+        "not " + claim,
+        "expected " + claim,
+        claim.replace("sync_feed", "fetch_feed"),
+        claim + " Maybe.",
+    ):
+        assert (
+            recover([report("AX-804", "AX-804 closed", "risks/notes: " + bad)], q)
+            == BASE
+        )
+
+
+def test_boolean_note_needs_explicit_historical_closeout():
+    q = "Какое значение live ready_flag на момент закрытия AX-804?"
+    row = report("AX-804", "AX-804 completed", "risks/notes: live ready_flag false")
+    assert excerpts([row], q) == ["live ready_flag false"]
+    assert recover([row]) == BASE
+    for marked in (
+        "unverified; live ready_flag false",
+        "live ready_flag false; only if deployment failed",
+        "live ready_flag false; unverified",
+    ):
+        assert (
+            recover(
+                [
+                    dict(
+                        row,
+                        content=row["content"].replace("live ready_flag false", marked),
+                    )
+                ],
+                q,
+            )
+            == BASE
+        )
+    for wrong in ("not completed", "pending", "planned", "unverified", "not closed"):
+        assert (
+            recover([dict(row, content=row["content"].replace("completed", wrong))], q)
+            == BASE
+        )
+
+
+def test_severity_needs_exact_total_and_reporter():
+    q = "Какие уровни серьёзности имели три проблемы зависимостей в отчёте Scanner при закрытии AX-804?"
+    claim = "Scanner reports 2 low and 1 critical dependency vulnerabilities"
+    row = report("AX-804", "AX-804 closed", "risks/notes: " + claim)
+    assert excerpts([row], q) == [claim]
+    for before, after in (("три", "две"), ("Scanner", "Checker"), ("AX-804", "AX-805")):
+        assert recover([row], q.replace(before, after)) == BASE
+
+
+def test_pause_counter_and_resume_condition_are_independent():
+    q = (
+        "Каким был счётчик jobs при паузе после AX-51 и AX-52 и что требовалось "
+        "настроить перед продолжением по плану AX-55 v3?"
+    )
+    counter = "pending=0 failed=0 jobs=12/12"
+    gate = "next: Resume only after an operator configures cache storage"
+    rows = [
+        report("AX-51 AX-52 pause", "AX-51 and AX-52 completed", "checks: " + counter),
+        report("AX-55", "AX-55 v3 plan recorded", gate + "; then run a backup"),
+    ]
+    assert excerpts(rows, q) == [counter, gate]
+    assert recover(rows[:1], q) == BASE
+    for index, before, after in (
+        (0, "pending=0", "pending"),
+        (0, "AX-52", "AX-53"),
+        (0, "jobs=12/12", "jobs=12/12 jobs=11/12"),
+        (0, "jobs=12/12", "jobs=12/12 jobs = 11/12"),
+        (0, "AX-51 and AX-52 completed", "AX-51 only, AX-52 postponed"),
+        (1, "only after", "before"),
+        (1, "configures", "never configures"),
+        (1, "v3", "v4"),
+        (1, "next:", "checks:"),
+    ):
+        changed = deepcopy(rows)
+        changed[index]["content"] = changed[index]["content"].replace(before, after)
+        assert recover(changed, q) == BASE
+
+
+def test_next_step_keeps_the_label_and_cannot_prove_completion():
+    q = "Когда в 4a8d7b2 появился предпросмотр Orion, что запланировали следующим шагом для доступа к данным Orion?"
+    step = "next: Implement a read-only Orion data contract."
+    row = report("Orion preview", "Commit 4a8d7b2 shipped Orion preview", step)
+    assert excerpts([row], q) == [step]
+    assert recover([row], q.replace("запланировали", "сделали")) == BASE
+    assert recover([row], q.replace("4a8d7b2", "7ab9a21")) == BASE
+    assert (
+        recover(
+            [
+                dict(
+                    row,
+                    content=row["content"].replace(
+                        "Orion data contract", "Vega data contract instead of Orion"
+                    ),
+                )
+            ],
+            q,
+        )
+        == BASE
+    )
+    assert (
+        recover(
+            [dict(row, content=row["content"].replace("Orion data", "Vega data"))], q
+        )
+        == BASE
+    )
+
+
+def test_instruction_requires_the_condition_and_subject():
+    q = "Что нужно обновить для немедленного появления параметров таксономического поиска в активной схеме шлюза RPC?"
+    step = "next: If active RPC gateway schema must expose new parameters immediately, refresh RPC workers"
+    row = report("search", "Implemented taxonomy-aware search", step)
+    assert excerpts([row], q) == [step]
+    for before, after in (
+        ("RPC workers", "REST workers"),
+        ("RPC workers", "REST gateway"),
+        ("RPC workers", "REST parameters"),
+        ("RPC workers", "RPC workers; unless production"),
+        ("must expose", "must not expose"),
+        ("immediately", "later"),
+        ("next:", "checks:"),
+    ):
+        assert (
+            recover([dict(row, content=row["content"].replace(before, after))], q)
+            == BASE
+        )
+    assert recover([row], q.replace("нужно обновить", "обновили")) == BASE
+
+
+def test_retry_note_binds_the_named_worker():
+    q = "Почему исполнителю job-run-08-agent-12 пришлось повторить попытку?"
+    cause = "Run-08 agent-12 retry after prior transport failure"
+    row = report(
+        "job-run-08-agent-12", "Completed review", "conversation_notes: " + cause
+    )
+    assert excerpts([row], q) == [cause]
+    for bad in ("agent-13", "another agent-12", "not agent-12"):
+        assert (
+            recover(
+                [dict(row, content=row["content"].replace(" agent-12", " " + bad))], q
+            )
+            == BASE
+        )
+
+
+def test_scoped_suite_cannot_borrow_a_second_graph():
+    q = "Сколько профильных тестов прошло при закрытии AX-733 для meridian?"
+    row = report(
+        "AX-733",
+        "AX-733 closed",
+        "checks: meridian graph_abcdef0123; inventory 38; focused 14 passed",
+    )
+    assert excerpts([row], q) == ["focused 14 passed"]
+    for other in (
+        "luna graph_12345678",
+        "maybe",
+        "luna",
+        "focused 9 passed",
+        "luna 38 tests",
+        "luna inventory 38",
+    ):
+        assert (
+            recover(
+                [dict(row, content=row["content"].replace("inventory 38", other))], q
+            )
+            == BASE
+        )
+
+
+def test_baseline_requires_every_plan_item_and_the_requested_project():
+    q = "Сколько предложений по соглашениям для meridian уже было принято на момент включения AX-84 и AX-85 в план P72?"
+    claim = "meridian baseline graph 15/23, conventions 7 proposals/2 accepted"
+    row = report(
+        "P72 plan",
+        "Plan includes P72.1/AX-84 and P72.2/AX-85; ADR-152 recorded",
+        "checks: " + claim,
+    )
+    assert excerpts([row], q) == [claim]
+    for before, after in (
+        ("AX-84", "AX-88"),
+        ("P72", "P73"),
+        ("meridian", "luna"),
+        ("2 accepted", "2 planned"),
+        ("2 accepted", "2 accepted, luna 2 proposals/1 accepted"),
+        ("conventions", "luna conventions"),
+        ("2 accepted", "9 accepted"),
+    ):
+        assert (
+            recover([dict(row, content=row["content"].replace(before, after))], q)
+            == BASE
+        )

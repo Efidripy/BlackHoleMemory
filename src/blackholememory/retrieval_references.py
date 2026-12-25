@@ -214,6 +214,26 @@ def _current_matches(repo, project, tokens):
         return [mid for group in groups if len(group) <= _MAX_MATCHES for mid in group]
 
 
+def _reference_candidates(repo, project, tokens):
+    """Keep one explicit revision discoverable if the combined scan times out."""
+    try:
+        return _current_matches(repo, project, tokens)
+    except sqlite3.OperationalError as exc:
+        commits = [key for key in tokens if _REVISION.fullmatch(key) and not key.isdecimal()]
+        if (
+            getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_INTERRUPT
+            or len(tokens) < 2
+            or len(commits) != 1
+        ):
+            raise
+        # A separate, bounded single-token read on a new connection. No
+        # partial results from the interrupted statement reach hydration.
+        from .sqlite_exact_search import _lookup_ids
+
+        _LOG.info("Combined reference lookup interrupted, retrying one revision")
+        return _lookup_ids(repo, project, commits[0])
+
+
 def title_candidates(service, project, wanted, present):
     repo = getattr(service, "repository", None)
     lookup = getattr(repo, "find_title_references", None)
@@ -233,7 +253,7 @@ def title_candidates(service, project, wanted, present):
     ]
     if tokens and callable(getattr(repo, "_read_connection", None)):
         try:
-            ids.extend(_current_matches(repo, project, tokens))
+            ids.extend(_reference_candidates(repo, project, tokens))
         except sqlite3.OperationalError as exc:
             _LOG.warning(
                 "Optional revision lookup unavailable (%s)", type(exc).__name__

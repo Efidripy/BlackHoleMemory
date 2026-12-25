@@ -165,6 +165,7 @@ class TimeIntent:
     benchmark: tuple[str, str, str, tuple[str, ...]] | None = None
     event_year: int | None = None
     needs_day: bool = False
+    prior_subject: frozenset[str] = frozenset()
 
 
 def _dates(text: str) -> tuple[date, ...]:
@@ -199,15 +200,29 @@ _NON_EVENT = re.compile(
     r"not|never|планиру\w*|запланирова\w*|будет|будут|завтра|не)\b"
 )
 _DAY_REQUEST = re.compile(r"\b(?:date|when|which day|what day|когда|дат[ауые]|какого числа)\b")
+_PRIOR_ROLE = re.compile(
+    r"\b(?:кем (?:работал|был)[аои]?|какую должность занимал[аои]?|"
+    r"what (?:was|role did|position did)|where did) "
+    r"(?P<subject>[\w-]+(?: [\w-]+){0,3}?)"
+    r"(?: до перехода|(?:['’]s (?:role|job|position)| (?:work|serve|hold))"
+    r" before (?:joining|moving|transferring))\b"
+)
+_PRIOR_BOUNDARY = re.compile(
+    r"\b(?:до (?:прихода|перехода|переезда|перевода|вступления)|"
+    r"before (?:joining|moving|transferring|[\w-]+ (?:joined|moved|transferred)))\b"
+)
+_ROLE_STATEMENT = re.compile(
+    r"\b(?:(?:работал|занимал|был|служил)[аои]?|was|were|worked|served|held)\b"
+)
 
 
-def _event_year(text: str) -> int | None:
+def _event_year(text: str, prior_subject: frozenset[str]) -> int | None:
     """Only a standalone calendar reference can qualify a past-tense question."""
     years = _YEAR.findall(text)
     if (
         len(years) != 1
         or _YEAR_CONTEXT.findall(text) != years
-        or _PAST.findall(text) not in (["what was"], ["что было"])
+        or (not prior_subject and _PAST.findall(text) not in (["what was"], ["что было"]))
         or _ASOF.search(text)
         or _CHANGE.search(text)
         or _NON_EVENT.search(text)
@@ -218,6 +233,13 @@ def _event_year(text: str) -> int | None:
     return int(years[0])
 
 
+def _prior_subject(text: str) -> frozenset[str]:
+    match = _PRIOR_ROLE.search(text)
+    if match and _PAST.findall(text) in (["до перехода"], ["before"], ["what was", "before"]):
+        return frozenset(_tokens(match["subject"]))
+    return frozenset()
+
+
 def _quoted_event(intent: TimeIntent, content: str, now: datetime) -> bool:
     """Bind the subject and year in one statement, never via record timestamps."""
     year = intent.event_year
@@ -226,6 +248,12 @@ def _quoted_event(intent: TimeIntent, content: str, now: datetime) -> bool:
     topics = intent.topics - {str(year), "date", "day", "many", "дата", "дату"}
     for sentence in _PART.split(content.casefold().replace("ё", "е")):
         if any(pattern.search(sentence) for pattern in (_NON_EVENT, _CURRENT, _CHANGE)):
+            continue
+        if intent.prior_subject and not (
+            _PRIOR_BOUNDARY.search(sentence)
+            and _ROLE_STATEMENT.search(sentence)
+            and intent.prior_subject <= _tokens(sentence)
+        ):
             continue
         if _topic_overlap(topics, sentence) < 2:
             continue
@@ -312,10 +340,11 @@ def parse_time(query: str) -> TimeIntent | None:
         metrics = re.findall(r"\bp\d{2,3}\b", text)
         if len(counts) == len(metrics) == 1:
             benchmark = (counts[0][0].replace(",", ""), counts[0][1], metrics[0], references(text))
-    year = _event_year(text) if intent == "past" else None
+    prior_subject = _prior_subject(text) if intent == "past" else frozenset()
+    year = _event_year(text, prior_subject) if intent == "past" else None
     return TimeIntent(
         intent, dates, versions, topics, comparison, why, as_of, benchmark,
-        year, bool(year and _DAY_REQUEST.search(text)),
+        year, bool(year and _DAY_REQUEST.search(text)), prior_subject,
     )
 
 

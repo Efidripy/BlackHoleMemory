@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from datetime import datetime, timezone
 
 from .retrieval_binding import assertion_matches
 from .retrieval_recall import clause_overlap, clause_terms
@@ -259,6 +260,18 @@ def _leaders(parts: list[str], project: str, rows: list[dict]) -> list[list[int]
             rankings[k].remove(i)
             rankings[k].insert(0, i)
     return rankings
+
+
+def local_clause_pages(parts, project, rows):
+    """Re-rank the authorized pool by clause without inventing vector scores."""
+    from .retrieval_clause_sources import usable
+
+    now = datetime.now(timezone.utc)
+    local = [r for r in rows[:80] if usable(r, project, now)]
+    return {
+        part: [local[i] for i in group[:8]]
+        for part, group in zip(parts, _leaders(parts, project, local), strict=True)
+    }
 
 
 def reserve_candidates(query: str, project: str, rows: list[dict]) -> list[dict]:

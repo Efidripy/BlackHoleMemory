@@ -88,7 +88,9 @@ def _clause_stage(trace):
         if not isinstance(item, Mapping):
             continue
         part, status = item.get("part"), item.get("status")
-        if type(part) is int and 1 <= part <= 6 and isinstance(status, str) and status in _ALLOWED_CONTOUR_STATUS:
+        if type(part) is int and 1 <= part <= 6 and isinstance(status, str) and (
+            status in _ALLOWED_CONTOUR_STATUS or status == "reused"
+        ):
             searches.append({"part": part, "status": status, "count": _bounded_count(item.get("count"), maximum=8)})
             if item.get("offset") == 8 and type(item.get("accepted")) is bool:
                 searches[-1].update(offset=8, accepted=item["accepted"])

@@ -52,6 +52,10 @@ class _Queue:
         with self._lock:
             return bool(self._waiters)
 
+    def depth(self):
+        with self._lock:
+            return len(self._waiters)
+
     async def acquire(self, slots, deadline, busy):
         signal = asyncio.Event()
         ticket = (asyncio.get_running_loop(), signal)
@@ -155,11 +159,13 @@ async def admit(busy):
     if state is None or state.admitted or state.finishing:
         return
     start = time.monotonic()
-    # Only callers already waiting on the first batch can reclaim startup
-    # time. Keep their original clock and the HTTP response reserve.
+    # Cold start and sustained backlog have separate, non-additive limits.
+    # Do not extend the HTTP clock or grant unused queue time to a provider.
     grace = 0.0
     if not _FIRST_RELEASE.is_set():
         grace = max(0.0, _PROVIDER_CUTOFF - BHM_SEARCH_PROVIDER_BUDGET_SECONDS)
+    elif _SEARCH_QUEUE.depth() >= 3 * BHM_SEARCH_PRIMARY_LIMIT:
+        grace = min(3.0, max(0.0, _PROVIDER_CUTOFF - BHM_SEARCH_PROVIDER_BUDGET_SECONDS))
     try:
         await _SEARCH_QUEUE.acquire(
             _PRIMARY, min(state.deadline, start + BHM_SEARCH_ADMISSION_SECONDS) + grace, busy
@@ -185,16 +191,21 @@ def primary_complete():
         _SEARCH_QUEUE.release(_PRIMARY)
 
 
+def under_pressure() -> bool:
+    state = _SEARCH.get()
+    return bool(state and (_SEARCH_QUEUE.waiting() or state.finishing or state.queue_ms >= 1000))
+
+
 def clause_allowance(budget: float, elapsed: float) -> float:
     """Limit optional fan-out under contention, preserving time for the scorer."""
     state = _SEARCH.get()
-    if not state or not (_SEARCH_QUEUE.waiting() or state.finishing or state.queue_ms >= 1000):
+    if not state or not under_pressure():
         return budget
     # Charge actual queueing to the HTTP clock but do not spend the entire
     # lookup window waiting in line. Give late requests one bounded chance.
     waited = min(elapsed, state.queue_ms / 1000)
     remaining = min(state.deadline - time.monotonic(), _PROVIDER_CUTOFF - elapsed - 9)
-    allowance = 2.5 if _SEARCH_QUEUE.waiting() else 4.0
+    allowance = 4.0 if _SEARCH_QUEUE.waiting() else 5.0
     return max(0.0, min(allowance, remaining, budget + waited))
 
 
