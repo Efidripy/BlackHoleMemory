@@ -97,6 +97,50 @@ _OPENING = re.compile(
 )
 
 
+# Only a grammatical subject can license an English simple past here.
+# A determiner or pronoun after the verb excludes prenominal adjectives
+# ("which painted doors") and most reduced relatives ("doors painted red").
+_SUBJECT_PAST = re.compile(
+    r"^(?:who |what |(?:which|what|how many) (?:(?!(?:who|that|which)\b)[a-z]+ ){1,5})"
+    r"(?:[a-z]+ly )?(?:[a-z]{3,}ed|made) "
+    r"(?:the|an?|this|that|its|their|our|it)\b"
+)
+# The Russian past marker follows the stem vowel and takes gender, number
+# and reflexive endings. Do not treat a noun in a prepositional phrase or
+# an interrogative noun group as the predicate.
+_RUSSIAN_PAST = re.compile(
+    r"\b[а-я]{3,}(?:ал|ил|ял|нул)(?:ся|[аои](?:сь)?)?\b"
+)
+_NOUN_CONTEXT = re.compile(
+    r"\b(?:где|как|что|за|в|на|от|из|для|у|с|по|о|без|до|про|через|како[йе]|какие|какая|какую|"
+    r"чей|чья|сколько|этот|эта|это|эти|[а-я]+(?:ый|ой|ая|ые|ое|ую|ого|ых)) $"
+)
+_NON_PREDICATE = re.compile(
+    r"\b(?:котор[а-я]+|если|бы|(?:кто|что) угодно|"
+    r"[а-я]{3,}(?:ет|ют|ит|ят|ут|ат)(?:ся)?|[а-я]+ть(?:ся)?|"
+    r"about|whose|that (?:we|they|you)|whether|supposing|assuming)\b"
+)
+
+
+def dated_predicate(clause: str) -> bool:
+    """Recognize a past predicate only inside a separately dated question."""
+    wording = " ".join(re.sub(r'«[^»]+»|"[^"]+"', " ", clause).split())
+    if _NON_PREDICATE.search(wording):
+        return False
+    if _SUBJECT_PAST.match(wording):
+        return True
+    if not re.match(
+        r"^(?:(?:по|с|в|на|из|к) )?(?:кто|что|где|когда|почему|зачем|"
+        r"куда|откуда|как[а-я]*|сколько|чем|кому|кого)\b",
+        wording,
+    ):
+        return False
+    return any(
+        not _NOUN_CONTEXT.search(wording[:match.start()])
+        for match in _RUSSIAN_PAST.finditer(wording)
+    )
+
+
 def recorded_outcome(part: str) -> bool:
     """Distinguish a reported recommendation or result from a noun modifier."""
     wording = _NAME.sub(" ", part)

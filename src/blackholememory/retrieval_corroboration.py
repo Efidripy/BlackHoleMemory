@@ -236,6 +236,47 @@ def missing_identifiers(query: str, memories: list[dict]) -> bool:
     return False
 
 
+_PAIRED_NAME = re.compile(
+    r"(?<![\w.-])(?=([A-ZА-ЯЁ][a-zа-яё]{2,31})[ \t]+([A-ZА-ЯЁ][a-zа-яё]{2,31})(?![\w-]))"
+)
+
+
+def _different_compound_name(query: str, memories: list[dict]) -> bool:
+    """Do not combine a given name and a similar surname from separate records."""
+    if "?" not in query:
+        return False
+    pairs = [
+        (m[1].casefold(), m[2].casefold())
+        for m in _PAIRED_NAME.finditer(query)
+        if re.search(r"[a-zа-яё][ \t]+$", query[: m.start()])
+    ]
+    if not pairs:
+        return False
+    from .retrieval_inflection import _case_pair
+    from .retrieval_supporting import _APPENDIX
+
+    # A title and the following body are separate assertions. Require the two
+    # components together when an actual near-neighbour is present.
+    bodies = [_APPENDIX.split(_text(hit), maxsplit=1)[0] for hit in memories[:5]]
+    candidates = {
+        (a.casefold(), b.casefold())
+        for body in bodies
+        for a, b in _PAIRED_NAME.findall(body)
+    }
+    for first, last in pairs:
+        if not any(
+            a == first and b.startswith(last[:2]) and not _case_pair(last, b)
+            for a, b in candidates
+        ):
+            continue
+        exact = re.compile(rf"(?<![\w-]){re.escape(first)}[ \t]+{re.escape(last)}(?![\w-])", re.I)
+        if not any(exact.search(body) for body in bodies) and not any(
+            _case_pair(first, a) and _case_pair(last, b) for a, b in candidates
+        ):
+            return True
+    return False
+
+
 def _unresolved_prose_name(query: str, memories: list[dict]) -> bool:
     """A similar spelling alone cannot establish identity in a Russian question."""
     if "?" not in query or not re.search(r"[А-ЯЁ][а-яё]{4}", query):
@@ -290,7 +331,11 @@ def missing_subjects(query: str, memories: list[dict]) -> bool:
     """A model grade cannot supply missing subjects or resource setup instructions."""
     if len(query) > 512:
         return False
-    if missing_identifiers(query, memories[:5]) or _unresolved_prose_name(query, memories):
+    if (
+        missing_identifiers(query, memories[:5])
+        or _unresolved_prose_name(query, memories)
+        or _different_compound_name(query, memories)
+    ):
         return True
     # In English a capital at the start of a question is grammatical.
     # An interior proper name must still be accounted for in the sources.

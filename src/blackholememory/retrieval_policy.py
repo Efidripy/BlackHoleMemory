@@ -25,7 +25,7 @@ from .retrieval_clause_sources import (
     same_passage,
     usable,
 )
-from .retrieval_event_intent import _NAME, documented_event, event_wording
+from .retrieval_event_intent import _NAME, dated_predicate, documented_event, event_wording
 from .retrieval_structured import structured_evidence
 from .retrieval_references import references, revisions
 from .retrieval_check_evidence import check_evidence
@@ -243,8 +243,8 @@ _CALENDAR_YEAR = re.compile(
 _NARRATIVE_YEAR = re.compile(
     r"\b(?:in (?:the )?(?:spring|summer|autumn|fall|winter) of "
     r"(?=[1-9]\d{3}(?:$|[?!,;]|\.(?!\w)| ))|"
-    r"(?:at|during) the (?=[1-9]\d{3} (?!build|release|version|issue|ticket|model|update)[a-z])|"
-    r"(?=[1-9]\d{3} год[ау]?\b))([1-9]\d{3})\b"
+    r"the (?=[1-9]\d{3} (?!build|release|version|issue|ticket|model|update)[a-z])|"
+    r"(?<![\w.-])(?=[1-9]\d{3} год[ау]?\b))([1-9]\d{3})\b"
 )
 # Require a subject and an object for English predicates that also occur
 # as modifiers in queries such as "which hosted services".
@@ -270,12 +270,23 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
     """A past calendar year can date coordinated events, never an unrelated request."""
     wording = _NAME.sub(" ", text)
     years = _CALENDAR_YEAR.findall(text)
-    narrative = _NARRATIVE_ACTION.search(wording)
+    has_year = re.search(r"(?<!\d)[1-9]\d{3}(?!\d)", text)
+    predicates = [
+        bool(has_year and dated_predicate(_NAME.sub(" ", part)))
+        for part in (parts or [text])
+    ]
+    grammatical = any(predicates)
+    narrative = _NARRATIVE_ACTION.search(wording) or grammatical
     if narrative:
         years.extend(_NARRATIVE_YEAR.findall(wording))
+    if grammatical and re.search(
+        r"\b(?:release|version|build|issue|ticket|model|update|plans?|hypothesis|"
+        r"верси\w*|релиз\w*|сборк\w*|гипотез\w*|предполож\w*)\b", text
+    ):
+        return False
     if years and _NOT_FINISHED.search(text):
         return False
-    if not _YEAR_EVENT.search(text) and not (narrative and years):
+    if not _YEAR_EVENT.search(text) and not (narrative and years) and not grammatical:
         return None
     if years and _NON_EVENT.search(text):
         return False
@@ -301,6 +312,7 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
         "откуда", "куда", "где", "когда", "when", "where", "from where"
     }:
         parts = []
+        predicates = [grammatical]
     clauses = parts or [text]
     for index, clause in enumerate(clauses):
         # A previous question, unlike a conjunction, cannot supply a missing date.
@@ -315,7 +327,11 @@ def _calendar_event(text: str, parts: list[str]) -> bool | None:
         ):
             return False
         if not _EVENT.search(wording) or not (
-            _YEAR_EVENT.search(wording) or _ACTION.search(wording) or _NARRATIVE_ACTION.search(wording)
+            _YEAR_EVENT.search(wording)
+            or _ACTION.search(wording)
+            or _NARRATIVE_ACTION.search(wording)
+            or _PAST_RESULT.search(wording)
+            or predicates[index]
         ):
             return False
     return True
