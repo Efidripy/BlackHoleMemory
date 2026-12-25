@@ -199,6 +199,13 @@ def _past_event(text: str, parts: list[str], anchored: bool) -> bool:
         return bool(
             _ACTION.search(part)
             or _PAST_VERB.search(part)
+            or (
+                len(clauses) > 1
+                and _EVENT.search(part)
+                and references(part)
+                and re.search(r"\b[а-я]{3,}(?:ивал|ывал|ировал)[аои]?(?:ся|сь)?\b", part)
+                and not _PRESENT_ACTION.search(part)
+            )
             or _PAST_RESULT.search(part)
             or _PAST_QUESTION.search(part)
         )

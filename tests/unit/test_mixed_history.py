@@ -161,15 +161,20 @@ def test_never_use_history_for_missing_current_source():
     )
 
 
-@pytest.mark.parametrize("filler", [
-    "Справочник Beacon о службе Atlas.",
-    "Службу Atlas перезапускали через панель.",
-    "Службу Atlas восстанавливали.",
-])
+@pytest.mark.parametrize(
+    "filler",
+    [
+        "Справочник Beacon о службе Atlas.",
+        "Службу Atlas перезапускали через панель.",
+        "Службу Atlas восстанавливали.",
+    ],
+)
 def test_reference_or_different_action_does_not_cancel_history(filler):
     rows = [NOW, {"id": "noise", "project": "demo", "content": filler}]
     deps = backend(rows, ([THEN], 1))
-    result = asyncio.run(MemorySearchService(deps).execute(Request(query=QUERY, project="demo")))
+    result = asyncio.run(
+        MemorySearchService(deps).execute(Request(query=QUERY, project="demo"))
+    )
     assert result["retrieval"]["history_retry"]["status"] == "selected_parts"
     assert result["answerability"]["signals"]["parts"]["positions"] == [3, 1]
 
@@ -260,3 +265,19 @@ def test_soft_refusal_requires_distinct_in_window_sources(monkeypatch):
         evaluate(req.model_copy(update={"history_scope": "current"}), rows)["status"]
         == "none"
     )
+
+
+@pytest.mark.parametrize(
+    "action", ["связывал", "насчитывал", "регистрировала", "описывали"]
+)
+def test_two_completed_report_questions_may_both_read_history(action):
+    start = "Какую схему использовала служба в LAB-811"
+    end = f"какие события {action} модуль на этапе LAB-812?"
+    assert plan_scope(Request(query=f"{start} и {end}"))[2]
+    for current in (
+        "какие события обрабатывает модуль в LAB-812?",
+        "где сейчас модуль LAB-812?",
+        "как найти файл LAB-812?",
+    ):
+        assert not plan_scope(Request(query=f"{start} и {current}"))[2]
+    assert not plan_scope(Request(query=f"{start} и {end}", history_scope="current"))[2]
