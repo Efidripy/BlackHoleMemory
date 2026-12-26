@@ -50,11 +50,10 @@ when the maintainer can preserve the same security invariant. The changelog or
 release notes will describe the impact and remediation without publishing
 secrets or weaponized exploit details.
 
-## Dependency audit exceptions
+## Dependency audit policy
 
-CI runs `pip-audit` against the locked runtime dependencies. The current
-`orjson` release is required transitively by LangGraph and LangSmith and has
-four upstream advisories without a published fixed version. CI ignores only
-those four identifiers and keeps the audit strict for every other dependency.
-The exception must be removed after upstream publishes a fixed `orjson`
-release.
+CI runs `pip-audit` against the locked runtime dependencies with no advisory
+exceptions. LangGraph and LangSmith now use `meteorjson`, so BHM no longer
+ships the previously affected `orjson` dependency. A future advisory
+exception must be documented here with its affected package, scope, owner,
+and removal condition before it is added to CI.

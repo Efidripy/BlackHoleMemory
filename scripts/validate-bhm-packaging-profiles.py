@@ -77,7 +77,7 @@ def main() -> int:
         },
         "local_full": {
             "authority": "sqlite",
-            "qdrant": "pinned local service qdrant/qdrant:v1.18.2@sha256:75eab8c4ba42096724fdcfde8b4de0b5713d529dde32f285a1f86fdcb2c9e50c",
+            "qdrant": "pinned local service qdrant/qdrant:v1.21.0@sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23",
             "llm": "loopback BHM Local LLM Gateway only",
             "network": "loopback services only",
             "degraded_behavior": "SQLite core remains available with degraded projection and SLO",

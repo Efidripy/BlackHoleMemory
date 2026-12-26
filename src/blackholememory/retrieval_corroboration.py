@@ -27,7 +27,11 @@ _QUESTION = re.compile(
     re.I,
 )
 _GENERIC = {"api", "mcp", "bhm", "http", "https", "json", "sql", "cli", "sdk", "url"}
-_COMPOUND = re.compile(r"\b[a-zA-Z][\w]{1,48}(?:[-_][\w]{1,48})+\b")
+# Keep separators disjoint from the segment alphabet.  The previous ``\w``
+# segments overlapped with the underscore separator and allowed pathological
+# backtracking on repeated ``0_`` input.  ``[^\W_]`` retains Unicode word
+# characters while excluding the underscore separator.
+_COMPOUND = re.compile(r"\b[A-Za-z][^\W_]{1,48}(?:[-_][^\W_]{1,48})+\b")
 _UUID = re.compile(
     r"(?<![\w-])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![\w-])", re.I
 )

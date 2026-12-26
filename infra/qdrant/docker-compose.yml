@@ -1,7 +1,7 @@
 services:
   qdrant:
-    # Qdrant v1.18.2; digest pin prevents an unreviewed image drift.
-    image: qdrant/qdrant:v1.18.2@sha256:75eab8c4ba42096724fdcfde8b4de0b5713d529dde32f285a1f86fdcb2c9e50c
+    # Qdrant v1.21.0; digest pin prevents an unreviewed image drift.
+    image: qdrant/qdrant:v1.21.0@sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23
     container_name: blackholememory-qdrant
     restart: unless-stopped
     ports:

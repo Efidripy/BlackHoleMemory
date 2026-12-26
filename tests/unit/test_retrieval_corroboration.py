@@ -277,6 +277,11 @@ def test_explicit_compound_does_not_allow_a_different_identifier():
     assert check(query, [hit("restore_data recovery", 0.51)])["memories"]
 
 
+def test_compound_identifier_regex_is_bounded_for_repeated_separator_input():
+    query = "A" + ("0_" * 4000) + "x"
+    assert check(query, [hit("unrelated", 0.51)])["memories"] == []
+
+
 def test_time_evidence_before_pagination_and_never_accepted_from_projection():
     bad = {
         "time_evidence": {

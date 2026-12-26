@@ -14,8 +14,8 @@ from .runtime_endpoints import endpoint_port
 from .runtime_endpoints import endpoint_url
 
 QDRANT_IMAGE_REPOSITORY = "qdrant/qdrant"
-QDRANT_IMAGE_VERSION = "v1.18.2"
-QDRANT_IMAGE_DIGEST = "sha256:75eab8c4ba42096724fdcfde8b4de0b5713d529dde32f285a1f86fdcb2c9e50c"
+QDRANT_IMAGE_VERSION = "v1.21.0"
+QDRANT_IMAGE_DIGEST = "sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23"
 QDRANT_IMAGE_REF = f"{QDRANT_IMAGE_REPOSITORY}:{QDRANT_IMAGE_VERSION}@{QDRANT_IMAGE_DIGEST}"
 
 QDRANT_LOOPBACK_HOST = endpoint_host("qdrant_http")
